@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "nettrace"
+name = "norn"
 version = "0.4.0"
 description = "Read-only, hop-by-hop path tracer across Cisco IOS-XE, PAN-OS, Prisma Access and AWS"
 readme = "README.md"
@@ -29,11 +29,11 @@ dev = [
 testpaths = ["tests"]
 
 [project.scripts]
-nettrace = "nettrace.cli:main"
+norn = "norn.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"nettrace.web" = ["static/*.html"]
-"nettrace.data" = ["*.json"]
+"norn.web" = ["static/*.html"]
+"norn.data" = ["*.json"]

@@ -5,12 +5,12 @@ from typing import Any
 
 import pytest
 
-from nettrace import symmetry
-from nettrace.demo import install
-from nettrace.demo.lab import ACCT_NET, TGW_RT_SPOKES
-from nettrace.drivers import aws
-from nettrace.errors import Cancelled
-from nettrace.models import Flow, Hop, Outcome, Status, TraceResult
+from norn import symmetry
+from norn.demo import install
+from norn.demo.lab import ACCT_NET, TGW_RT_SPOKES
+from norn.drivers import aws
+from norn.errors import Cancelled
+from norn.models import Flow, Hop, Outcome, Status, TraceResult
 
 REGION = "us-east-1"
 

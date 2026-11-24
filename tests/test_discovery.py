@@ -9,15 +9,15 @@ import warnings
 
 import pytest
 
-from nettrace.discovery.join import join
-from nettrace.discovery.links import link_to_dict, make_id
-from nettrace.discovery.merge import merge
-from nettrace.discovery.model import (AwsVpn, Candidate, PrismaTunnel, Provenance, TunnelEnd, clean_text, join_ip,
+from norn.discovery.join import join
+from norn.discovery.links import link_to_dict, make_id
+from norn.discovery.merge import merge
+from norn.discovery.model import (AwsVpn, Candidate, PrismaTunnel, Provenance, TunnelEnd, clean_text, join_ip,
                                       link_id, normalise_interface)
-from nettrace.discovery.policy import CrawlLimits, TopologyPolicy, parse_topology
-from nettrace.discovery.store import KEEP_RUNS, MAX_BYTES, RunRecord, StoreState, TopologyStore
-from nettrace.errors import InventoryError
-from nettrace.inventory import Link, LinkEnd, load_inventory
+from norn.discovery.policy import CrawlLimits, TopologyPolicy, parse_topology
+from norn.discovery.store import KEEP_RUNS, MAX_BYTES, RunRecord, StoreState, TopologyStore
+from norn.errors import InventoryError
+from norn.inventory import Link, LinkEnd, load_inventory
 
 INV = """
 devices:
@@ -35,7 +35,7 @@ T0 = 1_800_000_000.0
 
 @pytest.fixture(autouse=True)
 def _cache(tmp_path, monkeypatch):
-    monkeypatch.setenv("NETTRACE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("NORN_CACHE_DIR", str(tmp_path / "cache"))
 
 
 def _inv(tmp_path, extra: str = ""):

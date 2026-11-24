@@ -4,10 +4,10 @@ import copy
 import re
 from importlib import resources
 
-from nettrace.demo import lab
-from nettrace.web.topology import annotate_addresses, canonical_interface
+from norn.demo import lab
+from norn.web.topology import annotate_addresses, canonical_interface
 
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
 
 
 def _link(topo, a, b):

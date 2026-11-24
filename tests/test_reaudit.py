@@ -7,14 +7,14 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from nettrace.demo import install
-from nettrace.demo.sim_cisco import SimConnection
-from nettrace.drivers import aws, cisco_iosxe, panos
-from nettrace.errors import CredentialError, DeviceError, ReadOnlyViolation
-from nettrace.models import Flow, Hop, Outcome, Status, TraceResult
-from nettrace.output import _text_lines, emit
-from nettrace.readonly import check_cisco_command, check_panos_request
-from nettrace.web import server
+from norn.demo import install
+from norn.demo.sim_cisco import SimConnection
+from norn.drivers import aws, cisco_iosxe, panos
+from norn.errors import CredentialError, DeviceError, ReadOnlyViolation
+from norn.models import Flow, Hop, Outcome, Status, TraceResult
+from norn.output import _text_lines, emit
+from norn.readonly import check_cisco_command, check_panos_request
+from norn.web import server
 
 ESC = "\x1b]0;PWNED\x07\x1b[2J\x9b2J"
 
@@ -159,23 +159,23 @@ def test_find_eni_two_vpcs_same_account_region_is_ambiguous():
 
 # ---- R6: session policy fails closed ----------------------------------------------------------------
 def test_packaged_policy_equals_repo_policy():
-    repo = Path(__file__).resolve().parents[1] / "iam" / "nettrace-readonly-policy.json"
+    repo = Path(__file__).resolve().parents[1] / "iam" / "norn-readonly-policy.json"
     assert json.loads(aws.session_policy()) == json.loads(repo.read_text())
 
 
 def test_session_policy_unloadable_refuses(monkeypatch):
     monkeypatch.setattr(aws.resources, "files", lambda pkg: (_ for _ in ()).throw(ModuleNotFoundError(pkg)))
-    monkeypatch.delenv("NETTRACE_ALLOW_NO_SESSION_POLICY", raising=False)
+    monkeypatch.delenv("NORN_ALLOW_NO_SESSION_POLICY", raising=False)
     with pytest.raises(CredentialError, match="refusing to AssumeRole"):
         aws.session_policy()
-    monkeypatch.setenv("NETTRACE_ALLOW_NO_SESSION_POLICY", "1")
+    monkeypatch.setenv("NORN_ALLOW_NO_SESSION_POLICY", "1")
     with pytest.warns(UserWarning):
         assert aws.session_policy() is None
 
 
 def test_session_policy_too_long_refuses(monkeypatch):
     monkeypatch.setattr(aws, "_SESSION_POLICY_MAX", 10)
-    monkeypatch.delenv("NETTRACE_ALLOW_NO_SESSION_POLICY", raising=False)
+    monkeypatch.delenv("NORN_ALLOW_NO_SESSION_POLICY", raising=False)
     with pytest.raises(CredentialError, match="2048|10-character"):
         aws.session_policy()
 
@@ -185,7 +185,7 @@ def test_assume_role_not_called_without_policy(monkeypatch):
 
     monkeypatch.setattr(aws, "install_aws_guard", lambda s: s)
     monkeypatch.setattr(aws, "_SESSION_POLICY_MAX", 10)
-    monkeypatch.delenv("NETTRACE_ALLOW_NO_SESSION_POLICY", raising=False)
+    monkeypatch.delenv("NORN_ALLOW_NO_SESSION_POLICY", raising=False)
     env = assume_env()
     with pytest.raises(CredentialError):
         env.session("111111111111")

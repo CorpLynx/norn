@@ -11,18 +11,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from nettrace import audit
-from nettrace.demo import install
-from nettrace.drivers import cisco_iosxe, prisma
-from nettrace.errors import InventoryError
-from nettrace.inventory import load_inventory
-from nettrace.models import Flow, Outcome, Status
-from nettrace.steps import DeviceAt
-from nettrace.web import server
+from norn import audit
+from norn.demo import install
+from norn.drivers import cisco_iosxe, prisma
+from norn.errors import InventoryError
+from norn.inventory import load_inventory
+from norn.models import Flow, Outcome, Status
+from norn.steps import DeviceAt
+from norn.web import server
 
 from test_robustness import _prisma_step, _rule
 
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
 
 
 def _records(tmp_path):
@@ -58,7 +58,7 @@ def test_prisma_allow_without_uncertainty_still_passes():
 # ---- R11: token POST and Netmiko session prep are audited -------------------------------------------
 def test_scm_token_post_is_audited(tmp_path, monkeypatch):
     monkeypatch.setattr(prisma.ScmClient, "transport_override", None)
-    for var in ("NETTRACE_SCM_CLIENT_ID", "NETTRACE_SCM_CLIENT_SECRET", "NETTRACE_SCM_TSG_ID"):
+    for var in ("NORN_SCM_CLIENT_ID", "NORN_SCM_CLIENT_SECRET", "NORN_SCM_TSG_ID"):
         monkeypatch.setenv(var, "canary-secret")
     monkeypatch.setattr(prisma.requests, "post", lambda *a, **k: SimpleNamespace(
         status_code=200, json=lambda: {"access_token": "t", "expires_in": 900}))
@@ -102,11 +102,11 @@ def test_ssh_strict_false_per_device_warns_naming_the_device(tmp_path):
 
 
 def test_ssh_strict_false_in_defaults_is_refused_without_env(tmp_path, monkeypatch):
-    monkeypatch.delenv("NETTRACE_ALLOW_INSECURE_SSH", raising=False)
+    monkeypatch.delenv("NORN_ALLOW_INSECURE_SSH", raising=False)
     text = "defaults:\n  cisco_iosxe: {ssh_strict: false}\n" + DEV % ""
     with pytest.raises(InventoryError, match="ssh_strict"):
         _inv(tmp_path, text)
-    monkeypatch.setenv("NETTRACE_ALLOW_INSECURE_SSH", "1")
+    monkeypatch.setenv("NORN_ALLOW_INSECURE_SSH", "1")
     with pytest.warns(UserWarning, match="r1"):
         assert _inv(tmp_path, text).devices["r1"].ssh_strict is False
 
@@ -124,7 +124,7 @@ def test_audit_symlinked_log_is_not_followed(tmp_path, monkeypatch):
     d = tmp_path / "alog"
     d.mkdir()
     (d / "audit.log").symlink_to(target)
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(d / "audit.log"))
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(d / "audit.log"))
     audit.log("ssh", "r1", "show version", "ok")  # must not raise
     assert target.read_text() == "keep\n"
 
@@ -133,20 +133,20 @@ def test_audit_symlinked_dir_is_not_followed(tmp_path, monkeypatch):
     real = tmp_path / "real"
     real.mkdir()
     (tmp_path / "link").symlink_to(real)
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(tmp_path / "link" / "audit.log"))
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(tmp_path / "link" / "audit.log"))
     audit.log("ssh", "r1", "show version", "ok")
     assert not (real / "audit.log").exists()
 
 
 def test_audit_new_dir_0700_file_0600_and_old_file_tightened(tmp_path, monkeypatch):
     log = tmp_path / "fresh" / "sub" / "audit.log"
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(log))
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(log))
     audit.log("ssh", "r1", "show version", "ok")
     assert oct(log.stat().st_mode & 0o777) == "0o600" and oct(log.parent.stat().st_mode & 0o777) == "0o700"
     old = tmp_path / "old.log"
     old.write_text("")
     old.chmod(0o644)
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(old))
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(old))
     audit.log("ssh", "r1", "show version", "ok")
     assert oct(old.stat().st_mode & 0o777) == "0o600"
 
@@ -165,7 +165,7 @@ def test_json_and_error_responses_carry_csp_nosniff_no_store():
     httpd.RequestHandlerClass = server.make_handler(app, port, False)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
-        for path, headers in (("/api/bootstrap", {"X-Nettrace-Token": app.token}), ("/api/bootstrap", {}),
+        for path, headers in (("/api/bootstrap", {"X-Norn-Token": app.token}), ("/api/bootstrap", {}),
                               ("/nope", {})):
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             c.request("GET", path, headers=headers)
@@ -183,14 +183,14 @@ def test_json_and_error_responses_carry_csp_nosniff_no_store():
 def test_viewer_and_app_escape_selectors_and_trace_path():
     assert 'data-hop="${hopIndex}"' not in APP_HTML and "CSS.escape(String(hopIndex))" in APP_HTML
     assert '"/api/traces/" + el.dataset.id' not in APP_HTML and 'encodeURIComponent(h.get("trace"))' in APP_HTML
-    from nettrace.viz import html as viewer
+    from norn.viz import html as viewer
     src = open(viewer.__file__).read()
     assert 'data-hop="${hop}"' not in src and src.count("CSS.escape(String(hop))") == 2
 
 
 # ---- R17: scrubbed_env ---------------------------------------------------------------------------------------
 def test_scrubbed_env_drops_credential_like_names(monkeypatch):
-    bad = ["NETTRACE_X", "AWS_PROFILE", "GITHUB_TOKEN", "DB_SECRET", "DB_PASSWORD", "STRIPE_API_KEY", "MY_KEY",
+    bad = ["NORN_X", "AWS_PROFILE", "GITHUB_TOKEN", "DB_SECRET", "DB_PASSWORD", "STRIPE_API_KEY", "MY_KEY",
            "SOME_CREDENTIALS_FILE", "cred_file"]
     for k in bad:
         monkeypatch.setenv(k, "x")

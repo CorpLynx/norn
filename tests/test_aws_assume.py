@@ -2,9 +2,9 @@ import re
 
 import pytest
 
-from nettrace.drivers import aws
-from nettrace.errors import InventoryError
-from nettrace.inventory import AwsAccount, load_inventory
+from norn.drivers import aws
+from norn.errors import InventoryError
+from norn.inventory import AwsAccount, load_inventory
 
 
 class _Sts:
@@ -48,7 +48,7 @@ def test_assume_role_params(monkeypatch):
     env.session("111111111111")
     kw = env.base.sts.calls[0]
     assert kw["DurationSeconds"] == 900 and kw["ExternalId"] == "xid"
-    assert re.fullmatch(r"[\w+=,.@-]{2,64}", kw["RoleSessionName"]) and kw["RoleSessionName"].startswith("nettrace-")
+    assert re.fullmatch(r"[\w+=,.@-]{2,64}", kw["RoleSessionName"]) and kw["RoleSessionName"].startswith("norn-")
     assert "ec2:DescribeVpcs" in kw["Policy"] and len(kw["Policy"]) <= 2048
 
 

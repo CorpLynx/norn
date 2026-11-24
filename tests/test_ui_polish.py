@@ -11,13 +11,13 @@ from importlib import resources
 
 import pytest
 
-from nettrace.demo import PRESETS, install
-from nettrace.engine import Tracer
-from nettrace.models import Flow
-from nettrace.viz.html import render_html
-from nettrace.web import server
+from norn.demo import PRESETS, install
+from norn.engine import Tracer
+from norn.models import Flow
+from norn.viz.html import render_html
+from norn.web import server
 
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
 EVIL = "<img src=x onerror=alert(1)>"
 NODE = shutil.which("node")
 STORAGE_APIS = ("localStorage", "sessionStorage", "document.cookie", "indexedDB", "caches.open")
@@ -95,7 +95,7 @@ def test_unknown_outcome_falls_back_to_unverified():
 
 
 def _script_of_offline_source():
-    from nettrace.viz import html as vh
+    from norn.viz import html as vh
     return vh._PAGE
 
 

@@ -12,22 +12,22 @@ everything else is still checked with mocks only. Each item names the code that 
 
 | # | Assumption | Where | How to verify |
 |---|---|---|---|
-| V1 | **Verified 2026-11-14** (VM-Series 11.1, `via: direct`, role `superreader`): security-policy-match, nat-policy-match and fib-lookup all answered. A read-only PAN-OS admin role can run `test security-policy-match`, `test nat-policy-match` and `test routing fib-lookup` over the XML API | `drivers/panos.py` | `nettrace panos test-security-policy ...` with the read-only key |
+| V1 | **Verified 2026-11-14** (VM-Series 11.1, `via: direct`, role `superreader`): security-policy-match, nat-policy-match and fib-lookup all answered. A read-only PAN-OS admin role can run `test security-policy-match`, `test nat-policy-match` and `test routing fib-lookup` over the XML API | `drivers/panos.py` | `norn panos test-security-policy ...` with the read-only key |
 | V2 | `test advanced-routing fib-lookup` works over the API on the owner's PAN-OS versions. PAN's own Ansible collection skips it, citing missing API support | `PanosClient.fib_lookup` | run on an Advanced Routing firewall. Fallback: parse `<show><advanced-routing><route>` and do LPM locally |
 | V3 | **Verified 2026-11-14** (legacy routing). fib-lookup XML has `interface`, `nh`, `ip`, `src` directly under `result` | `PanosClient.fib_lookup` | `--verbose` evidence |
 | V4 | **Verified 2026-11-14.** `show interface all` returns `result/ifnet/entry` with `name`, `zone`, `fwd` (`vr:X`/`lr:X`), `ip` | `PanosClient.interfaces` | `--verbose` evidence |
 | V5 | NAT rule XPaths (local vsys rulebase, `/config/panorama/vsys/...` pre/post) find Panorama-pushed rules on the firewall | `PanosClient.rule_config` | run `panos test-nat-policy` on a Panorama-managed firewall |
 | V6 | Prisma Access is managed by Strata Cloud Manager, and folders are named `Mobile Users` / `Remote Networks` | `drivers/prisma.py`, inventory `prisma_access.*.folder` | ask the owner. If Panorama-managed, see R2 |
 | V7 | SCM returns rules in evaluation order and `position=pre/post` is complete (no inherited parent-folder rules missing) | `ScmClient.security_rules` | compare with the SCM UI rule order |
-| V8 | IOS-XE `show ip cef <ip>` output matches the parser (nexthop/attached/receive lines) on the owner's versions | `parse_cef` | `nettrace cisco show-route` |
-| V9 | **Refuted and fixed 2026-11-14 (D20):** longest-prefix-match needs a bare address; `/32` returned nothing. `SearchTransitGatewayRoutes` with `route-search.longest-prefix-match` is accepted (fallback is `supernet-of-match`) | `AwsEnv.search_tgw_routes` | `nettrace aws search-tgw-routes` |
-| V10 | **Verified 2026-11-14** (four accounts, external ID, session policy). AssumeRole into every account works from the operator's base credentials | `AwsEnv.session` | `nettrace configure check --test-connections` |
+| V8 | IOS-XE `show ip cef <ip>` output matches the parser (nexthop/attached/receive lines) on the owner's versions | `parse_cef` | `norn cisco show-route` |
+| V9 | **Refuted and fixed 2026-11-14 (D20):** longest-prefix-match needs a bare address; `/32` returned nothing. `SearchTransitGatewayRoutes` with `route-search.longest-prefix-match` is accepted (fallback is `supernet-of-match`) | `AwsEnv.search_tgw_routes` | `norn aws search-tgw-routes` |
+| V10 | **Verified 2026-11-14** (four accounts, external ID, session policy). AssumeRole into every account works from the operator's base credentials | `AwsEnv.session` | `norn configure check --test-connections` |
 | V11 | **Verified 2026-11-14** (TGW in the network account, VPCs in dev/prod/shared). Cross-account TGW (VPC owner ≠ TGW owner) works as coded. moto couldn't simulate it | `_to_tgw`, `_enter_vpc_from_tgw` | trace between two accounts that share a TGW |
-| V12 | Panorama proxies `test security-policy-match`, `test nat-policy-match` and `fib-lookup` with `target=<serial>` for a read-only Panorama admin. PAN documents `target` for op/config queries in general | `PanosClient.request` | `nettrace panos test-security-policy --device <serial-based device>` |
-| V13 | `show devices all` reports HA as `ha/state` (`active`/`passive`/`active-primary`/...) and `ha/peer/serial`. Taken from pan-os-python and go-panos parsers | `PanoramaClient.devices`, `resolve_target` | `nettrace panorama list-devices` on an HA pair |
-| V14 | `show devicegroups` → `devicegroups/entry[@name]/devices/entry[@name=serial]` and `show dg-hierarchy` → nested `<dg name>` (pan-os-python) | `PanoramaClient.devices`, `dg_parents` | `nettrace panorama show-device --device X` |
+| V12 | Panorama proxies `test security-policy-match`, `test nat-policy-match` and `fib-lookup` with `target=<serial>` for a read-only Panorama admin. PAN documents `target` for op/config queries in general | `PanosClient.request` | `norn panos test-security-policy --device <serial-based device>` |
+| V13 | `show devices all` reports HA as `ha/state` (`active`/`passive`/`active-primary`/...) and `ha/peer/serial`. Taken from pan-os-python and go-panos parsers | `PanoramaClient.devices`, `resolve_target` | `norn panorama list-devices` on an HA pair |
+| V14 | `show devicegroups` → `devicegroups/entry[@name]/devices/entry[@name=serial]` and `show dg-hierarchy` → nested `<dg name>` (pan-os-python) | `PanoramaClient.devices`, `dg_parents` | `norn panorama show-device --device X` |
 | V15 | Panorama-pushed rules are visible on the firewall under `/config/panorama/vsys/...` with `action=show`. If not, the Panorama DG-chain fallback still finds them | `PanosClient._lookup` | `panos test-nat-policy` on a NAT rule defined in a parent device group, with `--verbose` |
-| V16 | Firewall interface IPs from `show interface all` through Panorama are enough for `inventory discover` to map next hops | `discover_addresses` | `nettrace inventory discover` then `inventory resolve --ip <fw interface>` |
+| V16 | Firewall interface IPs from `show interface all` through Panorama are enough for `inventory discover` to map next hops | `discover_addresses` | `norn inventory discover` then `inventory resolve --ip <fw interface>` |
 | V17 | IOS-XE `show ip static route [vrf X]` exists on the owner's images and prints `prefix [AD/metric] via nh [flag]` with `[A]` active / `[N]` non-active. Format from memory, not captured | `drivers/cisco_routing.py` `parse_static_routes` | run on a router with an unreachable static; look at `--verbose` evidence. Without a flag the parser says "install state unknown" |
 | V18 | `show ip bgp <ip>` prints `BGP routing table entry for ..., version` and `Paths: (N available, best #N / no best path)`; VRFs use `show ip bgp vpnv4 vrf X <ip>` and `... summary`; the ntc `cisco_ios_show_ip_bgp_summary` template reads the neighbor table in both | `parse_bgp_prefix`, `parse_bgp_summary` | capture real output for: not in table, best path, inaccessible next hop, neighbors Idle/Active/Admin down, in the global table and a VRF (the CML lab can do this) |
 | V19 | PAN-OS: the static-route config sits at `.../network/virtual-router/entry[@name=X]/routing-table/ip/static-route` (legacy) or `.../logical-router/entry[@name=X]/vrf/entry[@name='default']/routing-table/ip/static-route` (advanced); `<show><routing><protocol><bgp><peer/>` (legacy) and `<show><advanced-routing><bgp><peer><status/>` return entries with a `status` and a peer name or address | `drivers/panos_routing.py` | run both on a firewall with a down BGP peer and an unreachable static route; check the evidence. Anything else is reported as "not interpreted" |
@@ -147,7 +147,7 @@ Follow-ups (in value order):
 4. **Active/active HA,** if the owner runs it. Report both members and the session owner.
 
 ### R1b. Persist Panorama device list between runs (low effort)
-`show devices all` runs once per invocation. Cache it under `NETTRACE_CACHE_DIR` with a short TTL so
+`show devices all` runs once per invocation. Cache it under `NORN_CACHE_DIR` with a short TTL so
 single-component commands stay fast.
 
 ### R2. Panorama-managed Prisma Access (do only if V6 says Panorama manages it). Fixes V6
@@ -185,7 +185,7 @@ single-component commands stay fast.
 ### R7. Performance and usability (low effort)
 - Persistent ENI and IP -> account cache with a TTL, alongside the discovery cache.
 - `--account` / `--region` hints on `trace run` to skip the global ENI search.
-- `nettrace inventory generate` from Panorama (R1) plus AWS (TGW attachments -> links).
+- `norn inventory generate` from Panorama (R1) plus AWS (TGW attachments -> links).
 - A markdown or HTML report output for tickets (`--output md`).
 
 ### R9. Path map: next iterations (v0.3.0 shipped the first version)
@@ -204,7 +204,7 @@ Next, in value order:
 4. **Interfaces on the line.** Label ingress and egress interfaces at each end of an edge, like
    NetBrain's interface labels. The data is already in `Hop.ingress` / `Hop.egress`.
 5. **ECMP branches.** When G18 is solved, draw the alternate paths as faded branches.
-6. **Live mode: shipped in v0.4.0** as `nettrace serve` / `nettrace demo serve` (see R10 for
+6. **Live mode: shipped in v0.4.0** as `norn serve` / `norn demo serve` (see R10 for
    follow-ups).
 7. **Topology context.** Show neighbouring inventory devices (from `links` and discovery) greyed out
    around the path.
@@ -216,7 +216,7 @@ Shipped:
 - `--demo` on every command;
 - localhost UI: topology canvas, multi-packet flow animation with play/pause/step/replay/speed controls, event list, inspector (hop / device / path
   map / JSON), read-only console, presets, history, deep links;
-- `nettrace serve` for real inventories, with an auto-generated topology.
+- `norn serve` for real inventories, with an auto-generated topology.
 
 Next, in value order:
 1. **Saved layouts for real inventories.** Drag nodes in the UI, then save positions to a

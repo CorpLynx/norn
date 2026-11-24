@@ -24,7 +24,7 @@ Version 1 (this spec) covers:
   VPN flows.
 - **Joins** that turn those into links: device tunnel to AWS VPN (TGW or VGW), device tunnel to
   Prisma service connection, device tunnel to device tunnel.
-- A **store**, a **CLI** (`nettrace topology crawl | show | diff | clear`) and the **engine hook**
+- A **store**, a **CLI** (`norn topology crawl | show | diff | clear`) and the **engine hook**
   that lets a trace use a learned link.
 
 Not in version 1 (each is a later, separately approved step): CDP/LLDP/BGP/OSPF adjacency, logging
@@ -80,7 +80,7 @@ These restate the hard rules for this feature. A change that breaks one is rejec
 ## 5. Code layout
 
 ```
-src/nettrace/discovery/
+src/norn/discovery/
   policy.py     CrawlPolicy: limits and switches from the inventory `topology:` section
   model.py      Observation types, Provenance, LearnedLink, link ids
   observe/
@@ -98,7 +98,7 @@ src/nettrace/discovery/
 Changes outside the package: `readonly.py` (discovery allowlists), `inventory.py` (`topology:`
 section, `Link` gains optional fields), `engine.py` (`_resolve_egress` asks the view),
 `drivers/aws.py` (scrubber hook in `_boto_call_once`), `drivers/prisma.py` (endpoint allowlist),
-`cli.py` (`topology` group), the four simulators, `iam/nettrace-readonly-policy.json`.
+`cli.py` (`topology` group), the four simulators, `iam/norn-readonly-policy.json`.
 
 `join.py` and `merge.py` do no I/O and take the clock as an argument. Most of the tests live there.
 
@@ -233,7 +233,7 @@ conflicts: tuple[str, ...] = ()
 
 ### 7.3 Store file
 
-`<cache_dir>/topology.json` (`NETTRACE_CACHE_DIR`, default `~/.cache/nettrace`), beside
+`<cache_dir>/topology.json` (`NORN_CACHE_DIR`, default `~/.cache/norn`), beside
 `addresses.json`. Directory 0700, file 0600, written with the temp-file-then-`os.replace` pattern
 under `_cache_lock`, never following a symlink.
 
@@ -321,7 +321,7 @@ to two different devices are.
 
 Notes on the joins as built in M1:
 
-- Join keys are IPv4 only (IPv6 is not evaluated anywhere in nettrace).
+- Join keys are IPv4 only (IPv6 is not evaluated anywhere in Norn).
 - A TGW VPN whose attachment id is not known yields no link: the engine looks AWS links up by
   attachment id, so the far end would be unusable. Its device end is listed as a candidate.
 - Only service connections join. `LinkEnd` has no remote-network field and the engine never leaves
@@ -350,7 +350,7 @@ Freshness of a learned link, from `last_confirmed`:
 | Age | State | Trace behaviour |
 |---|---|---|
 | under `ttl_fresh` | fresh | used; the hop shows the age |
-| `ttl_fresh` to `ttl_max` | stale | used, hop status WARN "learned N hours ago; run `nettrace topology crawl`" |
+| `ttl_fresh` to `ttl_max` | stale | used, hop status WARN "learned N hours ago; run `norn topology crawl`" |
 | over `ttl_max` | expired | treated as inferred |
 
 (The design's refresh-on-stale is deferred with refresh-on-miss. Until then a stale link warns.)
@@ -396,11 +396,11 @@ declared link with `conflicts` makes the hop WARN and lists the disagreement in 
 ### CLI
 
 ```
-nettrace topology crawl [--device NAME]... [--scope control-plane|devices|all] [--no-aws] [--no-prisma]
+Norn topology crawl [--device NAME]... [--scope control-plane|devices|all] [--no-aws] [--no-prisma]
                         [--timeout S] [--force] [--dry-run]
-nettrace topology show  [--origin declared|learned|inferred] [--stale] [--device D] [--as-inventory] [-o table|json|text]
-nettrace topology diff                    # learned vs declared: not-declared, not-observed, conflicts
-nettrace topology clear                   # deletes only topology.json
+Norn topology show  [--origin declared|learned|inferred] [--stale] [--device D] [--as-inventory] [-o table|json|text]
+Norn topology diff                    # learned vs declared: not-declared, not-observed, conflicts
+Norn topology clear                   # deletes only topology.json
 ```
 
 `show --as-inventory` prints `links:` YAML for the owner to paste; the crawler never writes
@@ -417,13 +417,13 @@ The spec assumes the recommended answer in each row. Changing one changes the li
 |---|---|---|---|
 | 1 | Amend D5 to allow learned links at all | yes, tunnel and attachment joins only | everything |
 | 2 | Approve guard additions B6, B7; C1, C2, C4, C11; A1, A2; D1–D5 | approve each | section 6 |
-| 3 | Accept that the AWS role can read VPN pre-shared keys (scrubbed by nettrace, not by IAM) | accept, or keep AWS VPN links declared | 6.3, first join in 9 |
+| 3 | Accept that the AWS role can read VPN pre-shared keys (scrubbed by Norn, not by IAM) | accept, or keep AWS VPN links declared | 6.3, first join in 9 |
 | 4 | Inferred links | never forward a trace (UNKNOWN) | 9, 11 |
 | 5 | Learned links in traces | on by default once a `topology:` section exists, `--no-learned` to disable | 7.4, 11 |
 | 6 | Stale learned link | used with WARN | 10 |
 | 7 | Prisma Access management: SCM or Panorama (V6) | must be answered before the SCM observer is built | 6.4, second join in 9 |
 | 8 | New exit code 5 for `topology diff`; crawl exits 4 when a subject did not answer | accept | 8, 11 |
-| 9 | Store location | `~/.cache/nettrace/topology.json` | 7.3 |
+| 9 | Store location | `~/.cache/norn/topology.json` | 7.3 |
 | 10 | Defaults: fresh 1 h, max 24 h, cooldown 15 min, 200 devices, 4 sessions | accept | 7.4 |
 
 ## 13. Milestones

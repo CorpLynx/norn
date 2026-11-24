@@ -6,14 +6,14 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from nettrace.demo import install
-from nettrace.drivers import aws, cisco_iosxe, panos, prisma
-from nettrace.drivers.cisco_iosxe import CefEntry, CefResult, CiscoClient
-from nettrace.engine import Tracer
-from nettrace.errors import DeviceError, InventoryError
-from nettrace.inventory import load_inventory
-from nettrace.models import Flow, Outcome, Status
-from nettrace.steps import DeviceAt, PrismaAt
+from norn.demo import install
+from norn.drivers import aws, cisco_iosxe, panos, prisma
+from norn.drivers.cisco_iosxe import CefEntry, CefResult, CiscoClient
+from norn.engine import Tracer
+from norn.errors import DeviceError, InventoryError
+from norn.inventory import load_inventory
+from norn.models import Flow, Outcome, Status
+from norn.steps import DeviceAt, PrismaAt
 
 FLOW = Flow(src="10.1.10.25", dst="10.20.1.50", protocol="tcp", dst_port=443)
 
@@ -177,7 +177,7 @@ def test_default_timeout_is_120_and_inventory_overrides(tmp_path):
 
 
 def test_request_paths_stop_at_the_deadline(monkeypatch):
-    from nettrace.errors import Deadline, DeadlineExceeded
+    from norn.errors import Deadline, DeadlineExceeded
 
     d = Deadline(1)
     d._end = 0
@@ -343,25 +343,25 @@ DEV = "devices:\n  - {name: fw1, platform: panos, host: 192.0.2.1%s}\n"
 
 
 def test_insecure_tls_in_defaults_needs_env(tmp_path, monkeypatch):
-    monkeypatch.delenv("NETTRACE_ALLOW_INSECURE_TLS", raising=False)
+    monkeypatch.delenv("NORN_ALLOW_INSECURE_TLS", raising=False)
     text = "defaults:\n  panos: {verify_tls: false}\n" + DEV % ""
-    with pytest.raises(InventoryError, match="NETTRACE_ALLOW_INSECURE_TLS"):
+    with pytest.raises(InventoryError, match="NORN_ALLOW_INSECURE_TLS"):
         _inv(tmp_path, text)
-    monkeypatch.setenv("NETTRACE_ALLOW_INSECURE_TLS", "1")
+    monkeypatch.setenv("NORN_ALLOW_INSECURE_TLS", "1")
     assert _inv(tmp_path, text).devices["fw1"].verify_tls is False
 
 
 def test_insecure_tls_on_panorama_needs_env(tmp_path, monkeypatch):
-    monkeypatch.delenv("NETTRACE_ALLOW_INSECURE_TLS", raising=False)
+    monkeypatch.delenv("NORN_ALLOW_INSECURE_TLS", raising=False)
     text = "panorama: {host: 192.0.2.9, verify_tls: false}\ndevices: []\n"
     with pytest.raises(InventoryError, match="panorama.verify_tls"):
         _inv(tmp_path, text)
-    monkeypatch.setenv("NETTRACE_ALLOW_INSECURE_TLS", "1")
+    monkeypatch.setenv("NORN_ALLOW_INSECURE_TLS", "1")
     assert _inv(tmp_path, text).panorama.verify_tls is False
 
 
 def test_per_device_insecure_tls_stays_allowed(tmp_path, monkeypatch):
-    monkeypatch.delenv("NETTRACE_ALLOW_INSECURE_TLS", raising=False)
+    monkeypatch.delenv("NORN_ALLOW_INSECURE_TLS", raising=False)
     assert _inv(tmp_path, DEV % ", verify_tls: false").devices["fw1"].verify_tls is False
 
 

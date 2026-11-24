@@ -1,11 +1,11 @@
 import os
 import stat
 
-from nettrace import cli
-from nettrace.demo import install
-from nettrace.engine import Tracer
-from nettrace.models import Flow
-from nettrace.web import server
+from norn import cli
+from norn.demo import install
+from norn.engine import Tracer
+from norn.models import Flow
+from norn.web import server
 
 
 def _trace():
@@ -44,14 +44,14 @@ def test_temp_map_private(tmp_path, monkeypatch):
 
 def test_launch_browser_scrubs_env_and_never_gets_token(monkeypatch):
     seen = {}
-    monkeypatch.setenv("NETTRACE_CISCO_PASSWORD", "x")
+    monkeypatch.setenv("NORN_CISCO_PASSWORD", "x")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "y")
     monkeypatch.setattr(server.shutil, "which", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(server.subprocess, "Popen", lambda argv, env, **kw: seen.update(argv=argv, env=env))
     monkeypatch.setattr(server.sys, "platform", "darwin")
     server.launch_browser("http://127.0.0.1:1/")
     assert seen["argv"] == ["open", "http://127.0.0.1:1/"]
-    assert not any(k.startswith(("NETTRACE_", "AWS_")) for k in seen["env"]) and "PATH" in seen["env"]
+    assert not any(k.startswith(("NORN_", "AWS_")) for k in seen["env"]) and "PATH" in seen["env"]
 
 
 def test_serve_opens_one_time_url_unless_no_open(monkeypatch):

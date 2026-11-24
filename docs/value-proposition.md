@@ -1,4 +1,4 @@
-# nettrace: value to the organization
+# norn: value to the organization
 
 Audience: IT leadership and the one or two teams that would pilot it.
 Status of this paper: a position, not a sales sheet. Where I could not verify a vendor claim it says so.
@@ -11,12 +11,12 @@ Today an engineer answers this by logging into a Cisco router, Panorama, a firew
 consoles, then comparing what each said. It takes 20 to 90 minutes, needs several skills, and the answer lives
 in someone's head.
 
-nettrace takes source, destination, port and protocol. It asks each device, live and read-only, how it would
+Norn takes source, destination, port and protocol. It asks each device, live and read-only, how it would
 treat that exact flow. It prints one PASS/BLOCK table with the first hop that stops it and the rule that did it.
 
 ## 2. What it is, and what it is not
 
-| nettrace is | nettrace is not |
+| Norn is | Norn is not |
 |---|---|
 | A flow "would it pass?" checker | A monitoring system (no polling, no alerts, no history of device health) |
 | Live: asks the device now | A config archive or change tracker |
@@ -28,7 +28,7 @@ treat that exact flow. It prints one PASS/BLOCK table with the first hop that st
 
 Based on public product pages and my own knowledge. Vendor pages change; confirm with the rep before relying on a row.
 
-| Capability | SolarWinds (NPM/NCM/NetPath/NTA) | NetBrain | nettrace |
+| Capability | SolarWinds (NPM/NCM/NetPath/NTA) | NetBrain | Norn |
 |---|---|---|---|
 | Device health and alerting | Strong, core product | Some | None |
 | Config backup and change detection | Strong (NCM) | Yes | None |
@@ -42,9 +42,9 @@ Based on public product pages and my own knowledge. Vendor pages change; confirm
 | Runbooks, automation, ITSM tie-in | Yes | Yes, strong | No |
 
 Plain reading: NetBrain is the true competitor. SolarWinds is mostly a different job (watching), with partial overlap.
-nettrace does not beat NetBrain on breadth, polish, scale or support. It wins on the points below.
+Norn does not beat NetBrain on breadth, polish, scale or support. It wins on the points below.
 
-## 4. Where nettrace adds value
+## 4. Where Norn adds value
 
 1. **Cost and speed to start.** No license, no sales cycle, no collectors. One container, existing read-only
    accounts. A team can be tracing in days.
@@ -59,7 +59,7 @@ nettrace does not beat NetBrain on breadth, polish, scale or support. It wins on
 6. **Credentials stay in-house.** Runs in your own Kubernetes. No data leaves. No SaaS tenant holds device access.
 7. **Owned and changeable.** A missing check can be added by the team in a day, and a decision log explains why
    the code looks the way it does.
-8. **Complements, doesn't replace.** Keep SolarWinds to watch. Use nettrace when someone asks why a flow fails.
+8. **Complements, doesn't replace.** Keep SolarWinds to watch. Use Norn when someone asks why a flow fails.
 
 ## 5. Business case
 
@@ -91,7 +91,7 @@ Measure it in the pilot (section 8) rather than assume.
 ## 7. Build versus buy
 
 Buy NetBrain if you want a supported platform with automation, many vendors, and a polished map, and you can fund
-the license and the discovery effort. Keep nettrace if the need is this narrow question on this estate, the team
+the license and the discovery effort. Keep Norn if the need is this narrow question on this estate, the team
 values transparency and read-only safety, and you accept internal ownership. Running both for a quarter is a
 legitimate way to decide: compare answers on the same 20 flows.
 
@@ -99,7 +99,7 @@ legitimate way to decide: compare answers on the same 20 flows.
 
 1. Week 1: read-only accounts on a lab slice. Confirm the accounts permit the needed commands (PAN-OS `test`
    commands and Cisco `show` at the chosen privilege level are the two to prove).
-2. Week 2: 20 known flows, half pass and half fail. Compare nettrace to manual results. Log every mismatch.
+2. Week 2: 20 known flows, half pass and half fail. Compare Norn to manual results. Log every mismatch.
 3. Weeks 3 to 4: deploy in Kubernetes behind SSO (`docs/auth-spec.md`). Pilot users trace real tickets.
 4. Week 5: review metrics and mismatches. Decide: expand, fix, or stop.
 

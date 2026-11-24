@@ -17,10 +17,10 @@ from typing import Any
 
 import pytest
 
-from nettrace.drivers.aws import AwsEnv
-from nettrace.engine import Tracer
-from nettrace.inventory import load_inventory
-from nettrace.models import Flow, Outcome, Status
+from norn.drivers.aws import AwsEnv
+from norn.engine import Tracer
+from norn.inventory import load_inventory
+from norn.models import Flow, Outcome, Status
 
 FIX = Path(__file__).parent / "fixtures" / "aws_live" / "privatelink"
 ACCT = "111122223333"
@@ -46,7 +46,7 @@ def inv(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     p = tmp_path / "inventory.yaml"
     p.write_text(f"aws:\n  regions: [us-east-1]\n  base_account_id: \"{ACCT}\"\n  accounts:\n"
                  f"    - name: probe\n      account_id: \"{ACCT}\"\n"
-                 f"      role_arn: arn:aws:iam::{ACCT}:role/NetTraceReadOnlyProbe\n")
+                 f"      role_arn: arn:aws:iam::{ACCT}:role/NornReadOnlyProbe\n")
     return load_inventory(p)
 
 

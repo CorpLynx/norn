@@ -30,8 +30,8 @@ topology.json
 audit.log*
 trace*.json
 *.trace.json
-nettrace-*.html
-nettrace-*.svg
+norn-map*.html
+norn-map*.svg
 
 # README example outputs and common ad-hoc trace/map output names
 t.json

@@ -1,7 +1,7 @@
 """Regressions found by driving the UI in a real browser (see docs/gaps-and-roadmap.md)."""
 from importlib import resources
 
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
 
 
 def test_deep_link_params_survive_token_stripping():

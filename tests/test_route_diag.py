@@ -12,12 +12,12 @@ from types import SimpleNamespace
 import pytest
 from defusedxml import ElementTree as SafeET
 
-from nettrace.drivers import cisco_iosxe, cisco_routing, panos, panos_routing
-from nettrace.drivers.cisco_iosxe import CefEntry, CefResult, parse_route_source
-from nettrace.errors import DeadlineExceeded, DeviceError, ReadOnlyViolation
-from nettrace.models import Flow, Outcome, Status
-from nettrace.readonly import check_cisco_command, check_panos_request
-from nettrace.steps import DeviceAt
+from norn.drivers import cisco_iosxe, cisco_routing, panos, panos_routing
+from norn.drivers.cisco_iosxe import CefEntry, CefResult, parse_route_source
+from norn.errors import DeadlineExceeded, DeviceError, ReadOnlyViolation
+from norn.models import Flow, Outcome, Status
+from norn.readonly import check_cisco_command, check_panos_request
+from norn.steps import DeviceAt
 
 DST = "10.99.0.5"
 FLOW = Flow("10.1.1.10", DST, "tcp", dst_port=443)
@@ -411,7 +411,7 @@ def test_panos_step_no_route_stays_block_with_evidence():
 
 # ---- end to end through the real client, guard and demo simulator -------------------------------------
 def test_real_client_and_simulator_answer_the_evidence_commands():
-    from nettrace.demo import install
+    from norn.demo import install
 
     inv = install()
     client = cisco_iosxe.CiscoClient(inv.devices["core-rtr1"])

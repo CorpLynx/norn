@@ -1,4 +1,4 @@
-"""OWASP Top 10 (2021) checks for the parts of nettrace that apply to a local, read-only tool.
+"""OWASP Top 10 (2021) checks for the parts of norn that apply to a local, read-only tool.
 
 Not applicable (no such surface): A02 stored data (no DB), file upload, sessions beyond one cookie, multi-user roles.
 Each section names the category. These are black-box checks against a live local server plus the guard functions.
@@ -15,14 +15,14 @@ from pathlib import Path
 
 import pytest
 
-from nettrace import readonly
-from nettrace.demo import install
-from nettrace.errors import ReadOnlyViolation
-from nettrace.web import server
+from norn import readonly
+from norn.demo import install
+from norn.errors import ReadOnlyViolation
+from norn.web import server
 
 SRC = Path(server.__file__).resolve().parents[1]
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
-CLIENT = {"X-Nettrace-Client": "1"}
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
+CLIENT = {"X-Norn-Client": "1"}
 JSON = {"Content-Type": "application/json"}
 
 
@@ -55,7 +55,7 @@ def req(port, method, path, headers=None, body=None, host=None):
 
 
 def authed(app):
-    return {"X-Nettrace-Token": app.token}
+    return {"X-Norn-Token": app.token}
 
 
 API_GETS = ["/api/bootstrap", "/api/traces", "/api/traces/abcd"]
@@ -93,9 +93,9 @@ def test_a01_no_file_serving_or_traversal(live, path):
 
 def test_a01_cookie_without_csrf_header_is_refused(live):
     app, port = live
-    status, _, _ = req(port, "GET", "/api/bootstrap", {"Cookie": f"nettrace_session={app.token}"})
+    status, _, _ = req(port, "GET", "/api/bootstrap", {"Cookie": f"norn_session={app.token}"})
     assert status == 403
-    assert req(port, "GET", "/api/bootstrap", {"Cookie": f"nettrace_session={app.token}", **CLIENT})[0] == 200
+    assert req(port, "GET", "/api/bootstrap", {"Cookie": f"norn_session={app.token}", **CLIENT})[0] == 200
 
 
 def test_a01_cancel_unknown_run_is_harmless(live):
@@ -183,8 +183,8 @@ def test_a03_panos_request_injection_refused(params):
 def test_a03_panos_xml_builder_escapes_values():
     from xml.etree import ElementTree as ET
 
-    from nettrace.drivers import panos
-    from nettrace.errors import DeviceError
+    from norn.drivers import panos
+    from norn.errors import DeviceError
 
     out = panos.build_op(["test", "routing", "fib-lookup"], {"ip": "10.0.0.1</ip><evil/>"})
     assert ET.fromstring(out).find(".//evil") is None
@@ -217,8 +217,8 @@ def test_a03_trace_api_rejects_bad_fields(live, field, value):
 @pytest.mark.parametrize("payload", ["<script>alert(1)</script>", "\"><img src=x onerror=alert(1)>",
                                      "</script><script>alert(1)</script>", "<!--", "\u2028<b>"])
 def test_a03_xss_payload_in_trace_output_is_escaped(payload):
-    from nettrace.models import Flow, Hop, Outcome, Status, TraceResult
-    from nettrace.viz import html as vhtml
+    from norn.models import Flow, Hop, Outcome, Status, TraceResult
+    from norn.viz import html as vhtml
 
     flow = Flow(src="10.1.1.10", dst="10.2.2.20", protocol="tcp", dst_port=443)
     hop = Hop(domain="cisco", node=payload, component="router", status=Status.PASS, summary=payload,
@@ -280,7 +280,7 @@ def test_a04_stalled_body_times_out(live, monkeypatch):
     app, port = live
     monkeypatch.setattr(server, "BODY_DEADLINE", 0.5)
     s = socket.create_connection(("127.0.0.1", port), timeout=5)
-    s.sendall((f"POST /api/trace HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Nettrace-Token: {app.token}\r\n"
+    s.sendall((f"POST /api/trace HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Norn-Token: {app.token}\r\n"
                "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{").encode())
     t0 = time.monotonic()
     data = s.recv(4096)
@@ -349,7 +349,7 @@ def test_a05_wrong_content_type_is_415(live):
 
 
 def test_a05_no_cli_option_to_bind_elsewhere():
-    from nettrace import cli
+    from norn import cli
 
     serve = cli.main.commands["serve"] if hasattr(cli, "main") and "serve" in getattr(cli.main, "commands", {}) else None
     if serve is not None:
@@ -402,12 +402,12 @@ def test_a07_login_code_not_guessable_by_prefix(live):
 @pytest.mark.parametrize("tok", ["", " ", "null", "undefined", "Bearer x", "A" * 5000])
 def test_a07_bad_tokens_are_401(live, tok):
     _, port = live
-    assert req(port, "GET", "/api/bootstrap", {"X-Nettrace-Token": tok})[0] == 401
+    assert req(port, "GET", "/api/bootstrap", {"X-Norn-Token": tok})[0] == 401
 
 
 def test_a07_cookie_variants_rejected(live):
     app, port = live
-    for cookie in ("nettrace_session=", "nettrace_session=x", "other=" + app.token, "garbage;;;===", f"nettrace_session={app.token}x"):
+    for cookie in ("norn_session=", "norn_session=x", "other=" + app.token, "garbage;;;===", f"norn_session={app.token}x"):
         assert req(port, "GET", "/api/bootstrap", {"Cookie": cookie, **CLIENT})[0] == 401
 
 
@@ -423,24 +423,24 @@ def test_a07_token_not_in_page_or_urls(live):
 
 # ---- A08 Software and Data Integrity Failures --------------------------------------------------
 def test_a08_inventory_loaded_with_safe_yaml(tmp_path):
-    from nettrace.inventory import load_inventory
-    from nettrace.errors import NetTraceError
+    from norn.inventory import load_inventory
+    from norn.errors import NornError
 
     p = tmp_path / "inv.yaml"
     p.write_text("devices: !!python/object/apply:os.system ['echo pwned > " + str(tmp_path / "x") + "']\n")
-    with pytest.raises((NetTraceError, Exception)):
+    with pytest.raises((NornError, Exception)):
         load_inventory(p)
     assert not (tmp_path / "x").exists()
 
 
 def test_a08_aws_session_policy_matches_packaged_copy():
-    repo = (SRC.parents[1] / "iam" / "nettrace-readonly-policy.json").read_text(encoding="utf-8")
-    packaged = resources.files("nettrace").joinpath("data/nettrace-readonly-policy.json").read_text(encoding="utf-8")
+    repo = (SRC.parents[1] / "iam" / "norn-readonly-policy.json").read_text(encoding="utf-8")
+    packaged = resources.files("norn").joinpath("data/norn-readonly-policy.json").read_text(encoding="utf-8")
     assert json.loads(repo) == json.loads(packaged)
 
 
 def test_a08_aws_policy_has_no_write_actions():
-    pol = json.loads((SRC.parents[1] / "iam" / "nettrace-readonly-policy.json").read_text(encoding="utf-8"))
+    pol = json.loads((SRC.parents[1] / "iam" / "norn-readonly-policy.json").read_text(encoding="utf-8"))
     actions = []
     for st in pol["Statement"]:
         if st.get("Effect") == "Allow":
@@ -454,10 +454,10 @@ def test_a08_aws_policy_has_no_write_actions():
 
 # ---- A09 Security Logging and Monitoring Failures ----------------------------------------------
 def test_a09_refusals_are_audited(tmp_path, monkeypatch):
-    from nettrace import audit
+    from norn import audit
 
     log = tmp_path / "a" / "audit.log"
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(log))
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(log))
     try:
         readonly.check_cisco_command("configure terminal")
     except ReadOnlyViolation as exc:
@@ -468,22 +468,22 @@ def test_a09_refusals_are_audited(tmp_path, monkeypatch):
 
 
 def test_a09_audit_log_never_follows_symlink(tmp_path, monkeypatch):
-    from nettrace import audit
+    from norn import audit
 
     target = tmp_path / "victim"
     target.write_text("keep")
     link = tmp_path / "audit.log"
     link.symlink_to(target)
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(link))
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(link))
     audit.log("ssh", "r1", "show version", "ok")
     assert target.read_text() == "keep"
 
 
 def test_a09_audit_log_has_no_credentials(tmp_path, monkeypatch):
-    from nettrace import audit
+    from norn import audit
 
     log = tmp_path / "audit.log"
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(log))
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(log))
     monkeypatch.setenv("SECRET_PW", "hunter2-xyz")
     audit.log("ssh", "r1", "show version", "ok")
     assert "hunter2-xyz" not in log.read_text()

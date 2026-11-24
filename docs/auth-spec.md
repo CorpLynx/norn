@@ -1,23 +1,23 @@
 # Auth and access-control spec (multi-user mode, oauth2-proxy)
 
 Status: DESIGN, not built. Needs a new decision in `docs/decisions.md` before any code (section 12; D16 and D17 are taken, use the next free number).
-Supersedes the first draft, which had nettrace doing its own OIDC, sessions and password store. Now an existing,
-maintained proxy ([oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/)) does the login. nettrace only
+Supersedes the first draft, which had Norn doing its own OIDC, sessions and password store. Now an existing,
+maintained proxy ([oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/)) does the login. Norn only
 verifies who is calling, applies roles, and writes the audit trail.
 
 ## 1. Design in one picture
 
 ```
 Browser --https--> Ingress --> [ Pod ]
-                               oauth2-proxy (sidecar, :4180)  --http, pod-local-->  nettrace (127.0.0.1:8765)
+                               oauth2-proxy (sidecar, :4180)  --http, pod-local-->  Norn (127.0.0.1:8765)
                                  |  Entra login, cookie, refresh                      verifies signed ID token
                                  v                                                    applies role
                           Microsoft Entra ID                                          audits by user
 ```
 
-- oauth2-proxy and nettrace run in the same pod. They share a network namespace, so nettrace keeps binding to
+- oauth2-proxy and Norn run in the same pod. They share a network namespace, so Norn keeps binding to
   127.0.0.1 only (rule 7 stays true) and no other pod can reach it.
-- oauth2-proxy forwards the user's signed Entra ID token to nettrace. nettrace checks the signature itself and reads
+- oauth2-proxy forwards the user's signed Entra ID token to norn. Norn checks the signature itself and reads
   the roles from the token. It does not trust plain `X-Forwarded-*` headers.
 - Why that matters: anyone allowed to `kubectl port-forward` or `exec` into the pod can reach 127.0.0.1:8765 and skip
   the proxy. Without a valid signed token they get 401.
@@ -39,15 +39,15 @@ Microsoft docs: Entra emits a `roles` claim for each app role granted to the sig
 
 NOT verified, test in a lab first:
 1. That `oidc_groups_claim = "roles"` puts the Entra app roles into `X-Forwarded-Groups`. Likely, not proven.
-   The design does not depend on it: nettrace reads `roles` from the signed token. It only matters for
+   The design does not depend on it: Norn reads `roles` from the signed token. It only matters for
    `allowed_groups` (an optional extra gate).
 2. That the ID token forwarded by `pass_authorization_header` is refreshed when oauth2-proxy refreshes the session.
-   If it is not, a long session sends an expired token and nettrace returns 401.
+   If it is not, a long session sends an expired token and Norn returns 401.
 3. That `allowed_groups` with role names works as a login gate. If not, rely on Entra "Assignment required".
 
 ## 3. Who owns what
 
-| Job | oauth2-proxy | nettrace |
+| Job | oauth2-proxy | Norn |
 |---|---|---|
 | Redirect to Entra, PKCE, state, nonce | yes | no |
 | Exchange code, validate ID token at login | yes | no |
@@ -68,10 +68,10 @@ NOT verified, test in a lab first:
 
 `proxy-oidc` refuses to start unless: bind is loopback; `oidc.tenant_id`, `client_id`, `public_url` (https) are set;
 the JWKS URL is the Entra one for that tenant; at least one role mapping exists; the AWS session policy loads (existing
-rule). In this mode the one-time login code and `nettrace_session` cookie are disabled and `X-Nettrace-Token` is
+rule). In this mode the one-time login code and `norn_session` cookie are disabled and `X-Norn-Token` is
 refused, so there is only one way in. Any config error exits 1. Fail closed.
 
-## 5. Identity verification inside nettrace
+## 5. Identity verification inside Norn
 
 On every `/api` call and the page load:
 1. Read `Authorization: Bearer <id_token>`. Missing or malformed is 401.
@@ -82,7 +82,7 @@ On every `/api` call and the page load:
    client ID, `exp` and `nbf` with 2 minutes of skew. (`nonce` was checked by the proxy at login, which is why
    `insecure_oidc_skip_nonce` must be false.)
 4. Identity key is `entra:<oid>`. Never use email or UPN as the key.
-5. Roles come from the token `roles` claim, filtered to `nettrace.viewer|pilot|admin`. No role is 403 with an
+5. Roles come from the token `roles` claim, filtered to `norn.viewer|pilot|admin`. No role is 403 with an
    "ask an admin" page. Highest role wins. Unknown roles are ignored. There is no default admin.
 6. Result goes into a per-request context (user, role). Every later audit record reads it.
 
@@ -118,7 +118,7 @@ Logout is the proxy's `/oauth2/sign_out`; the UI links to it. User management is
 2. Redirect URI (Web): `https://<public_url>/oauth2/callback`. One URI, https.
 3. Credential: prefer workload identity federation (`entra_id_federated_token_auth`). Otherwise a client secret in a
    Kubernetes Secret, read by the proxy from a file (`client_secret_file`). Rotate at least yearly.
-4. App roles: `nettrace.viewer`, `nettrace.pilot`, `nettrace.admin`, allowed for users/groups.
+4. App roles: `norn.viewer`, `norn.pilot`, `norn.admin`, allowed for users/groups.
 5. Enterprise application: **Assignment required = yes**, and assign groups to roles. (The oauth2-proxy Terraform
    example sets `app_role_assignment_required = false`. Do not copy that.)
 6. Conditional Access for this app: require MFA and a compliant device. Entra enforces it.
@@ -132,7 +132,7 @@ oidc_issuer_url = "https://login.microsoftonline.com/<tenant-id>/v2.0"
 client_id = "<client-id>"
 client_secret_file = "/secrets/oidc-client-secret"
 scope = "openid"
-redirect_url = "https://nettrace.example.internal/oauth2/callback"
+redirect_url = "https://norn.example.internal/oauth2/callback"
 code_challenge_method = "S256"
 insecure_oidc_skip_nonce = false          # default is true; turn the nonce check on
 oidc_groups_claim = "roles"               # verify (section 2, item 1)
@@ -143,11 +143,11 @@ reverse_proxy = true
 trusted_proxy_ip = ["10.0.0.0/8"]         # ingress controller range only; never leave unset
 email_domains = ["*"]                     # single-tenant issuer + Entra assignment is the real gate
 
-pass_authorization_header = true          # signed ID token to nettrace
-pass_user_headers = false                 # nettrace must not use plain headers
+pass_authorization_header = true          # signed ID token to Norn
+pass_user_headers = false                 # Norn must not use plain headers
 set_xauthrequest = false
 
-cookie_name = "__Host-nettrace_oauth2"
+cookie_name = "__Host-norn_oauth2"
 cookie_secret_file = "/secrets/cookie-secret"
 cookie_secure = true
 cookie_httponly = true
@@ -158,11 +158,11 @@ skip_auth_routes = ["^/healthz$"]
 ```
 
 Run `oauth2-proxy --config-test` in CI. Pin the image by digest. Keep the proxy's own auth log; ship it with the
-nettrace audit log.
+Norn audit log.
 
-## 9. nettrace changes
+## 9. Norn changes
 
-- New `src/nettrace/web/authn.py`: token verification (section 5) and role lookup. No session store, no cookies,
+- New `src/norn/web/authn.py`: token verification (section 5) and role lookup. No session store, no cookies,
   no password code.
 - `server.py`: in `proxy-oidc` mode skip the login-code and token paths, call `authn` first, keep Host, Origin,
   CSRF-header, JSON-only, 64 KiB and the 10 s body deadline. Config `public_url` replaces the loopback Host check.
@@ -173,7 +173,7 @@ nettrace audit log.
 - Limits: 2 running traces per user, 6 overall, 429 above that. Trace deadline and cancel behave as today.
 - The console is admin-only by default and keeps its per-device lock, 1 s gap, 60 s idle and 256 KiB cap.
 - Maps downloaded by non-admins never include hop evidence.
-- Log to stdout as JSON as well as the file (`NETTRACE_AUDIT_STDOUT=1`) so the cluster log agent can ship it.
+- Log to stdout as JSON as well as the file (`NORN_AUDIT_STDOUT=1`) so the cluster log agent can ship it.
 - New dependency (pinned exact in the lock file): `PyJWT[crypto]`. Nothing else.
 
 ## 10. Local user and password options
@@ -184,16 +184,16 @@ The first draft had a local password store with argon2 and TOTP. It is dropped. 
 |---|---|---|
 | A. Entra only (recommended) | Pilot users are Entra users or B2B guests in a pilot group | Simplest, MFA by policy, nothing to store |
 | B. Break-glass by port-forward | Admin runs `kubectl port-forward` and uses the existing single-user `local-code` mode in a second, non-shared pod | Needs cluster RBAC; no passwords anywhere |
-| C. oauth2-proxy htpasswd form | `htpasswd_file` plus the proxy's login form | Users arrive with no ID token, so nettrace cannot verify them. Would need a separate trust path (header trust, mapped users to roles in config). Weaker; avoid unless required |
+| C. oauth2-proxy htpasswd form | `htpasswd_file` plus the proxy's login form | Users arrive with no ID token, so Norn cannot verify them. Would need a separate trust path (header trust, mapped users to roles in config). Weaker; avoid unless required |
 
 If the owner insists on user/pass for the pilot, use Option B for admin and Option A with a pilot group for others.
 Option C is the only one that reintroduces header trust, so it must be a separate decision.
 
 ## 11. Deployment
 
-- One Deployment, two containers (nettrace, oauth2-proxy), one Service on the proxy port 4180 only. Ingress terminates
+- One Deployment, two containers (Norn, oauth2-proxy), one Service on the proxy port 4180 only. Ingress terminates
   TLS with HSTS and only forwards to that Service.
-- nettrace container: non-root, read-only root filesystem, writable volume for the audit log only. Device and AWS
+- Norn container: non-root, read-only root filesystem, writable volume for the audit log only. Device and AWS
   credentials as Secrets via env (rule 4). Cisco known-hosts as a mounted file.
 - `NetworkPolicy`: ingress to the pod only from the ingress controller. Egress only to Entra
   (`login.microsoftonline.com`, Graph if overage is used), the devices and Panorama, SCM, and AWS endpoints.
@@ -207,7 +207,7 @@ Option C is the only one that reintroduces header trust, so it must be a separat
 
 Record before coding:
 - Rule 7 still holds: loopback bind, no `--host`, no CORS, no unauthenticated data route, JSON-only 64 KiB bodies.
-- Add: in `proxy-oidc` mode the identity is a verified Entra ID token, and the one-time code and `X-Nettrace-Token`
+- Add: in `proxy-oidc` mode the identity is a verified Entra ID token, and the one-time code and `X-Norn-Token`
   paths are disabled. The default mode is unchanged.
 - Add: the secret-handling rule (no secret in argv, env of the browser, URL or log) now also covers the ID token and
   the proxy cookie.
@@ -217,7 +217,7 @@ Record before coding:
 
 | Threat | Control |
 |---|---|
-| Bypass proxy via port-forward or exec | nettrace requires a valid signed token; no token is 401 |
+| Bypass proxy via port-forward or exec | Norn requires a valid signed token; no token is 401 |
 | Forged identity headers | Plain headers ignored; `pass_user_headers = false` |
 | Forged or replayed token | Signature, iss, tid, aud, exp; nonce on at the proxy |
 | Stolen browser cookie | HttpOnly, Secure, `__Host-` prefix, 8 h life, Conditional Access, refresh every hour |

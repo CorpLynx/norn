@@ -5,17 +5,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from nettrace import cli
-from nettrace.demo import install, lab
-from nettrace.drivers import aws, cisco_iosxe, panos, prisma
-from nettrace.drivers.cisco_acl import evaluate_acl
-from nettrace.drivers.cisco_iosxe import CefEntry, CefResult, CiscoClient
-from nettrace.engine import Tracer
-from nettrace.errors import DeviceError, ReadOnlyViolation
-from nettrace.models import Flow, Outcome, Status
-from nettrace.readonly import check_cisco_command
-from nettrace.steps import AwsAt, DeviceAt, PrismaAt
-from nettrace.viz.html import render_html
+from norn import cli
+from norn.demo import install, lab
+from norn.drivers import aws, cisco_iosxe, panos, prisma
+from norn.drivers.cisco_acl import evaluate_acl
+from norn.drivers.cisco_iosxe import CefEntry, CefResult, CiscoClient
+from norn.engine import Tracer
+from norn.errors import DeviceError, ReadOnlyViolation
+from norn.models import Flow, Outcome, Status
+from norn.readonly import check_cisco_command
+from norn.steps import AwsAt, DeviceAt, PrismaAt
+from norn.viz.html import render_html
 
 V4 = Flow(src="10.1.10.25", dst="10.20.1.50", protocol="tcp", dst_port=443)
 V6 = Flow(src="2001:db8:10::25", dst="2001:db8:20::10", protocol="tcp", dst_port=443)
@@ -108,7 +108,7 @@ def test_demo_guest_nat_is_unknown_and_downgrades():
     r = Tracer(install()).trace(GUEST)
     router = next(h for h in r.hops if h.domain == "cisco")
     assert router.status == Status.UNKNOWN and router.ingress == "GigabitEthernet4"
-    assert any("NAT configured on GigabitEthernet4 (inside): nettrace does not evaluate NAT, "
+    assert any("NAT configured on GigabitEthernet4 (inside): norn does not evaluate NAT, "
                "the real addresses may differ" in d for d in router.details)
     assert r.outcome == Outcome.INCOMPLETE and "UNKNOWN" in r.reason  # would be EXITED without the NAT
     assert any("NAT configured" in w for w in r.warnings)
@@ -180,8 +180,8 @@ def test_hostile_zone_name_is_escaped_in_html_and_text_output(tmp_path):
 
     from rich.console import Console
 
-    from nettrace.models import TraceResult
-    from nettrace.output import render_trace
+    from norn.models import TraceResult
+    from norn.output import render_trace
     buf = StringIO()
     render_trace(Console(file=buf, width=200), TraceResult(flow=V4, outcome=Outcome.INCOMPLETE, reason="x", hops=[hop]),
                  verbose=True)  # rich markup in device text must not raise or be interpreted
@@ -235,7 +235,7 @@ def test_acl_evaluator_refuses_ipv6():
 
 def test_cli_ipv6_exits_4_without_traceback(monkeypatch):
     from click.testing import CliRunner
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", "/dev/null")
+    monkeypatch.setenv("NORN_AUDIT_LOG", "/dev/null")
     res = CliRunner().invoke(cli.cli, ["--demo", "--output", "json", "trace", "run", "-s", "2001:db8:10::25",
                                         "-d", "2001:db8:20::10", "-p", "443", "--start-at", "core-rtr1"])
     assert res.exit_code == 4 and "Traceback" not in res.output and "IPv6 is not evaluated" in res.output

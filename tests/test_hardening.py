@@ -9,14 +9,14 @@ from importlib import resources
 import pytest
 from rich.console import Console
 
-from nettrace.demo import install
-from nettrace.drivers.panos import XmlApi
-from nettrace.errors import ReadOnlyViolation
-from nettrace.output import clean
-from nettrace.readonly import check_panos_request
-from nettrace.web import server
+from norn.demo import install
+from norn.drivers.panos import XmlApi
+from norn.errors import ReadOnlyViolation
+from norn.output import clean
+from norn.readonly import check_panos_request
+from norn.web import server
 
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
 
 
 def test_app_html_escapes_trace_values():
@@ -50,7 +50,7 @@ def test_clean_strips_escape_sequences():
 
 # TLS verification off must warn, naming the device but never a secret
 def test_verify_tls_false_warns(caplog):
-    with caplog.at_level(logging.WARNING, logger="nettrace"):
+    with caplog.at_level(logging.WARNING, logger="norn"):
         XmlApi("fw1", ["10.0.0.1"], None, "FW1_KEY", False)
         XmlApi("fw2", ["10.0.0.2"], None, "FW2_KEY", True)
     assert "DISABLED" in caplog.text and "fw1" in caplog.text
@@ -80,17 +80,17 @@ def _post(port, headers, body=b"{}"):
 
 def test_non_ascii_token_is_401(live):
     _, port = live
-    assert _post(port, {"X-Nettrace-Token": "é".encode("latin-1")})[0] == 401
+    assert _post(port, {"X-Norn-Token": "é".encode("latin-1")})[0] == 401
 
 
 @pytest.mark.parametrize("length", ["-1", "abc"])
 def test_bad_content_length_is_rejected(live, length):
     app, port = live
-    status, _ = _post(port, {"X-Nettrace-Token": app.token, "Content-Length": length}, b"")
+    status, _ = _post(port, {"X-Norn-Token": app.token, "Content-Length": length}, b"")
     assert status in (400, 413)
 
 
-# L6: the secret lives in the X-Nettrace-Token header or the session cookie, never the query string
+# L6: the secret lives in the X-Norn-Token header or the session cookie, never the query string
 def _get(port, path, headers=None):
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     c.request("GET", path, headers=headers or {})
@@ -100,7 +100,7 @@ def _get(port, path, headers=None):
 def test_query_string_token_is_refused_header_works(live):
     app, port = live
     assert _get(port, f"/api/bootstrap?token={app.token}") == 401
-    assert _get(port, "/api/bootstrap", {"X-Nettrace-Token": app.token}) == 200
+    assert _get(port, "/api/bootstrap", {"X-Norn-Token": app.token}) == 200
 
 
 def test_app_html_reads_fragment_and_clears_it():
@@ -117,7 +117,7 @@ def test_logs_contain_no_token(capsys):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         _get(port, f"/api/bootstrap?token={app.token}")
-        _get(port, "/api/bootstrap", {"X-Nettrace-Token": app.token})
+        _get(port, "/api/bootstrap", {"X-Norn-Token": app.token})
     finally:
         httpd.shutdown()
         httpd.server_close()

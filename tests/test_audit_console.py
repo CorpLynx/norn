@@ -4,15 +4,15 @@ import stat
 
 import pytest
 
-from nettrace import audit
-from nettrace.demo import PRESETS, install
-from nettrace.drivers.panos import XmlApi
-from nettrace.drivers.prisma import ScmClient
-from nettrace.engine import Tracer
-from nettrace.errors import DeviceError, ReadOnlyViolation
-from nettrace.models import Flow
-from nettrace.readonly import check_panos_request
-from nettrace.web import server
+from norn import audit
+from norn.demo import PRESETS, install
+from norn.drivers.panos import XmlApi
+from norn.drivers.prisma import ScmClient
+from norn.engine import Tracer
+from norn.errors import DeviceError, ReadOnlyViolation
+from norn.models import Flow
+from norn.readonly import check_panos_request
+from norn.web import server
 
 TEST_MATCH = ("test security-policy-match from trust to untrust source 10.1.10.25 destination 8.8.8.8 "
               "protocol 6 destination-port 443")
@@ -84,7 +84,7 @@ def test_trace_and_console_are_audited(app, tmp_path):
 
 
 def test_guard_refusal_is_logged_once(tmp_path):
-    from nettrace.drivers.cisco_iosxe import CiscoClient
+    from norn.drivers.cisco_iosxe import CiscoClient
 
     client = CiscoClient(install().devices["core-rtr1"])
     with pytest.raises(ReadOnlyViolation):
@@ -102,7 +102,7 @@ def test_audit_file_permissions_and_no_secrets(tmp_path):
 def test_audit_failure_never_breaks_a_trace(tmp_path, monkeypatch):
     blocker = tmp_path / "file"
     blocker.write_text("x")
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(blocker / "sub" / "audit.log"))  # parent is a file
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(blocker / "sub" / "audit.log"))  # parent is a file
     audit.log("ssh", "r1", "show version", "ok")  # must not raise
     p = next(p for p in PRESETS if p["expect"] == "REACHABLE")
     f = dict(p["flow"])
@@ -147,7 +147,7 @@ def test_scm_does_not_follow_redirects(monkeypatch):
         return R()
 
     monkeypatch.setattr(ScmClient, "transport_override", None)
-    monkeypatch.setattr("nettrace.drivers.prisma.requests.get", fake_get)
+    monkeypatch.setattr("norn.drivers.prisma.requests.get", fake_get)
     c = ScmClient()
     c._token, c._token_expiry = "t", 1e12
     with pytest.raises(DeviceError):

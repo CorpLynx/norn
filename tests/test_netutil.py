@@ -1,6 +1,6 @@
 import pytest
 
-from nettrace import netutil as n
+from norn import netutil as n
 
 
 def test_protocol_numbers():

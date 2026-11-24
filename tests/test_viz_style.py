@@ -4,12 +4,12 @@ import re
 
 import pytest
 
-from nettrace.demo.lab import PRESETS, install
-from nettrace.engine import Tracer
-from nettrace.models import Flow
-from nettrace.viz import svg as vsvg
-from nettrace.viz.html import _PAGE, render_html
-from nettrace.viz.model import build_map
+from norn.demo.lab import PRESETS, install
+from norn.engine import Tracer
+from norn.models import Flow
+from norn.viz import svg as vsvg
+from norn.viz.html import _PAGE, render_html
+from norn.viz.model import build_map
 
 OLD_COLOURS = ("#1e9e5a", "#d93636", "#3b82c4", "#8e5bd6", "#fbfcfd", "#1d2633", "#1d5fbf")
 
@@ -31,7 +31,7 @@ def test_status_colours_match_the_canvas():
 
 def test_container_tints_match_the_web_ui_gstyle():
     from importlib import resources
-    app = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
+    app = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
     for kind, tints in vsvg.CONTAINER_STYLE.items():
         for colour in tints:
             assert f'"{colour}"' in app, (kind, colour)

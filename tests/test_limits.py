@@ -4,12 +4,12 @@ import types
 
 import pytest
 
-from nettrace.demo import install
-from nettrace.drivers import cisco_iosxe
-from nettrace.drivers.cisco_iosxe import CiscoClient
-from nettrace.errors import DeviceError
-from nettrace.models import Evidence
-from nettrace.web import server
+from norn.demo import install
+from norn.drivers import cisco_iosxe
+from norn.drivers.cisco_iosxe import CiscoClient
+from norn.errors import DeviceError
+from norn.models import Evidence
+from norn.web import server
 
 
 @pytest.fixture

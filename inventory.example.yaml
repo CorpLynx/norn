@@ -1,26 +1,26 @@
-# nettrace inventory. Copy to inventory.yaml (git-ignored) or point NETTRACE_INVENTORY at it.
+# Norn inventory. Copy to inventory.yaml (git-ignored) or point NORN_INVENTORY at it.
 # No secrets go in this file: every credential is read from an environment variable.
 
 trace_timeout: 120                         # optional: overall seconds per trace (CLI: --timeout); expiry = INCOMPLETE
 
 defaults:
   cisco_iosxe:
-    username_env: NETTRACE_CISCO_USERNAME
-    password_env: NETTRACE_CISCO_PASSWORD
-    secret_env: NETTRACE_CISCO_SECRET      # optional enable secret
+    username_env: NORN_CISCO_USERNAME
+    password_env: NORN_CISCO_PASSWORD
+    secret_env: NORN_CISCO_SECRET      # optional enable secret
     ssh_strict: true                       # verify SSH host keys (~/.ssh/known_hosts); false only for labs
   panos:
-    api_key_env: NETTRACE_PANOS_API_KEY
+    api_key_env: NORN_PANOS_API_KEY
     verify_tls: true                       # or a path to an existing CA bundle; false here is refused unless
-                                           # NETTRACE_ALLOW_INSECURE_TLS=1 (set it per device for a lab box)
+                                           # NORN_ALLOW_INSECURE_TLS=1 (set it per device for a lab box)
 
 # Panorama. PAN-OS devices with a `serial` are queried THROUGH Panorama (XML API target=<serial>),
 # so firewalls need no reachable management IP of their own. Policy tests always run on the
-# targeted firewall, never on Panorama. `nettrace panorama generate-inventory` prints device entries.
+# targeted firewall, never on Panorama. `norn panorama generate-inventory` prints device entries.
 panorama:
   host: panorama1.mgmt.example.com
   peer_host: panorama2.mgmt.example.com   # optional: second Panorama of an HA pair, used if the first is unreachable
-  api_key_env: NETTRACE_PANORAMA_API_KEY
+  api_key_env: NORN_PANORAMA_API_KEY
   verify_tls: true
   follow_ha_active: true                  # if the listed serial is the HA passive member, query the active peer
 
@@ -29,7 +29,7 @@ devices:
     platform: cisco_iosxe
     host: 10.255.0.1
     site: DC1                              # optional: box label on the path map (default "On-prem")
-    # addresses are optional; `nettrace inventory discover` fills a cache from the devices
+    # addresses are optional; `norn inventory discover` fills a cache from the devices
     addresses: [10.0.0.1, 10.0.1.1]
 
   - name: wan-rtr1
@@ -50,7 +50,7 @@ devices:
     platform: panos
     host: fw-lab.mgmt.example.com
     via: direct                           # default is panorama when serial + panorama are set
-    # api_key_env: NETTRACE_PANOS_API_KEY_FW_LAB   # per-device key (default NETTRACE_PANOS_API_KEY)
+    # api_key_env: NORN_PANOS_API_KEY_FW_LAB   # per-device key (default NORN_PANOS_API_KEY)
 
   # VM-Series in AWS, routed mode (VPC route tables point at its ENI)
   - name: fw-aws-use1-a
@@ -84,21 +84,21 @@ networks:
 aws:
   regions: [us-east-1]                     # default for accounts that don't list regions
   # Account of the base credentials. Roles in any other account must set external_id_env; without
-  # base_account_id nettrace can only warn (it may not call sts:GetCallerIdentity).
+  # base_account_id Norn can only warn (it may not call sts:GetCallerIdentity).
   base_account_id: "111111111111"
   accounts:
     - name: network                        # owns the Transit Gateway
       account_id: "111111111111"
-      role_arn: arn:aws:iam::111111111111:role/NetTraceReadOnly
+      role_arn: arn:aws:iam::111111111111:role/NornReadOnly
       regions: [us-east-1, us-west-2]
     - name: security
       account_id: "222222222222"
-      role_arn: arn:aws:iam::222222222222:role/NetTraceReadOnly
-      external_id_env: NETTRACE_AWS_EXTERNAL_ID  # required: role is in another account than the base identity
+      role_arn: arn:aws:iam::222222222222:role/NornReadOnly
+      external_id_env: NORN_AWS_EXTERNAL_ID  # required: role is in another account than the base identity
     - name: app-prod
       account_id: "333333333333"
-      role_arn: arn:aws:iam::333333333333:role/NetTraceReadOnly
-      external_id_env: NETTRACE_AWS_EXTERNAL_ID
+      role_arn: arn:aws:iam::333333333333:role/NornReadOnly
+      external_id_env: NORN_AWS_EXTERNAL_ID
     # - name: sandbox
     #   account_id: "444444444444"
     #   profile: sandbox-readonly          # use a named profile instead of assume-role
@@ -139,7 +139,7 @@ links:
     b: {external: "Internet (ISP-A)"}
 
 # Learned links (docs/discovery-spec.md, D18). Optional; without this section nothing changes.
-# The crawler (`nettrace topology crawl`) is not built yet: only the section is parsed today.
+# The crawler (`norn topology crawl`) is not built yet: only the section is parsed today.
 # topology:
 #   use_learned: true          # traces may use learned links; `trace run --no-learned` opts out
 #   ttl_fresh: 3600            # seconds: a learned link younger than this is used without comment

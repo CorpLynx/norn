@@ -8,16 +8,16 @@ from importlib import resources
 import pytest
 from click.testing import CliRunner
 
-from nettrace import cli
-from nettrace.demo import PRESETS, install
-from nettrace.engine import Tracer
-from nettrace.errors import CancelToken
-from nettrace.models import Flow, Hop, Outcome, Status, SymmetryStatus
-from nettrace.output import exit_code
-from nettrace.steps import DeviceAt, StepResult
-from nettrace.web import server
+from norn import cli
+from norn.demo import PRESETS, install
+from norn.engine import Tracer
+from norn.errors import CancelToken
+from norn.models import Flow, Hop, Outcome, Status, SymmetryStatus
+from norn.output import exit_code
+from norn.steps import DeviceAt, StepResult
+from norn.web import server
 
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
 A, B = "10.1.1.10", "10.2.2.20"
 FWD = Flow(src=A, dst=B, protocol="tcp", dst_port=443)
 
@@ -194,12 +194,12 @@ def test_hop_numbers_are_unique_across_both_directions():
 
 # ---- the reverse flow --------------------------------------------------------------------------------
 def result_for(flow, final=None):
-    from nettrace.models import TraceResult
+    from norn.models import TraceResult
     return TraceResult(flow=flow, outcome=OK, reason="ok", final_flow=final or flow)
 
 
 def test_return_flow_swaps_addresses_and_ports_and_says_the_port_is_assumed():
-    from nettrace import symmetry
+    from norn import symmetry
     f, notes = symmetry.return_flow(result_for(FWD))
     assert (f.src, f.dst, f.src_port, f.dst_port, f.protocol) == (B, A, 443, 49152, "tcp")
     assert any("49152" in n and "assumed" in n for n in notes)
@@ -208,13 +208,13 @@ def test_return_flow_swaps_addresses_and_ports_and_says_the_port_is_assumed():
 
 
 def test_return_flow_icmp_has_no_ports_and_no_user():
-    from nettrace import symmetry
+    from norn import symmetry
     f, _ = symmetry.return_flow(result_for(Flow(src=A, dst=B, protocol="icmp", user="alice")))
     assert f.src_port is None and f.dst_port is None and f.user is None
 
 
 def test_return_flow_after_destination_nat_starts_at_the_real_server():
-    from nettrace import symmetry
+    from norn import symmetry
     f, notes = symmetry.return_flow(result_for(FWD, Flow(src=A, dst="10.9.9.9", protocol="tcp", dst_port=8443)))
     assert (f.src, f.dst, f.src_port) == ("10.9.9.9", A, 8443)
     assert any("destination NAT" in n for n in notes)
@@ -280,8 +280,8 @@ def audit_records(path):
 
 def test_audit_records_carry_the_direction_only_with_return(monkeypatch, tmp_path):
     log = tmp_path / "dir" / "audit.log"
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(log))
-    from nettrace import audit
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(log))
+    from norn import audit
     audit._handlers.clear()
     flow = Flow(src="10.1.10.25", dst="10.20.1.50", protocol="tcp", dst_port=443)
     Tracer(install()).trace(flow)
@@ -382,9 +382,9 @@ def test_api_cancel_during_return_ends_incomplete_with_forward_kept(app, monkeyp
 
 
 def test_api_audit_entries_record_the_direction(app, monkeypatch, tmp_path):
-    from nettrace import audit
+    from norn import audit
     log = tmp_path / "a2" / "audit.log"
-    monkeypatch.setenv("NETTRACE_AUDIT_LOG", str(log))
+    monkeypatch.setenv("NORN_AUDIT_LOG", str(log))
     audit._handlers.clear()
     app.run_trace({**BODY, "return": True})
     assert {r.get("direction") for r in audit_records(log)} == {"forward", "return"}

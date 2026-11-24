@@ -1,10 +1,10 @@
 # Norn design guide
 
 Norn is the product name shown in the web UI. The package, the CLI command and the environment
-variables are still `nettrace`.
+variables are still `norn`.
 
 Read this before adding a screen, a control, a colour or an animation to the web UI
-(`src/nettrace/web/static/app.html`). The page's CSS starts with the same tokens described here.
+(`src/norn/web/static/app.html`). The page's CSS starts with the same tokens described here.
 The hard rules in `AGENTS.md` (escaping, CSP, no external URLs, no storage) always win over
 anything in this guide.
 
@@ -333,7 +333,7 @@ These come from `AGENTS.md` and are tested.
 6. Does it work with reduced motion?
 7. Are all trace and device values escaped?
 8. Do the tests pass (`.venv/bin/pytest -q`), and have you looked at it in a browser
-   (`nettrace demo serve`) in both themes?
+   (`norn demo serve`) in both themes?
 
 ## Not yet aligned
 

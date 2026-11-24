@@ -5,13 +5,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from nettrace.demo import install
-from nettrace.drivers import aws, cisco_iosxe, panos, prisma
-from nettrace.drivers.cisco_iosxe import CefEntry, CefResult
-from nettrace.engine import Tracer
-from nettrace.errors import DeviceError
-from nettrace.models import Flow, Status
-from nettrace.steps import DeviceAt
+from norn.demo import install
+from norn.drivers import aws, cisco_iosxe, panos, prisma
+from norn.drivers.cisco_iosxe import CefEntry, CefResult
+from norn.engine import Tracer
+from norn.errors import DeviceError
+from norn.models import Flow, Status
+from norn.steps import DeviceAt
 
 FLOW = Flow(src="10.1.10.25", dst="10.20.0.9", protocol="tcp", dst_port=443)
 

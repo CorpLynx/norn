@@ -1,8 +1,8 @@
 import pytest
 
-from nettrace.drivers.panos import build_op
-from nettrace.errors import ReadOnlyViolation
-from nettrace.readonly import (
+from norn.drivers.panos import build_op
+from norn.errors import ReadOnlyViolation
+from norn.readonly import (
     aws_operation_allowed,
     check_aws_operation,
     check_cisco_command,
@@ -138,7 +138,7 @@ def test_aws_rejected(service, op):
 
 
 def test_aws_backend_override_applies_guard():
-    from nettrace.drivers.aws import AwsEnv
+    from norn.drivers.aws import AwsEnv
 
     class Boom:
         def call(self, *a):
@@ -163,7 +163,7 @@ def test_aws_backend_override_applies_guard():
 def test_aws_botocore_hook():
     from types import SimpleNamespace as NS
 
-    from nettrace.readonly import _aws_before_call
+    from norn.readonly import _aws_before_call
 
     _aws_before_call(model=NS(name="DescribeVpcs", service_model=NS(service_name="ec2")))
     with pytest.raises(ReadOnlyViolation):
@@ -174,8 +174,8 @@ def test_iam_policy_matches_allowlist():
     import json
     from pathlib import Path
 
-    from nettrace.readonly import _AWS_ALLOWED, AWS_IAM_PREFIX
+    from norn.readonly import _AWS_ALLOWED, AWS_IAM_PREFIX
 
-    pol = json.loads((Path(__file__).parents[1] / "iam" / "nettrace-readonly-policy.json").read_text())
+    pol = json.loads((Path(__file__).parents[1] / "iam" / "norn-readonly-policy.json").read_text())
     actions = {a for st in pol["Statement"] for a in st["Action"]}
     assert actions == {f"{AWS_IAM_PREFIX.get(s, s)}:{o}" for s, o in _AWS_ALLOWED if s != "sts"}

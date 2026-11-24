@@ -11,14 +11,14 @@ from typing import Any
 
 import pytest
 
-from nettrace import symmetry
-from nettrace.demo import PRESETS, install, sim_aws
-from nettrace.demo import lab
-from nettrace.drivers import aws
-from nettrace.engine import Tracer
-from nettrace.errors import CancelToken, Deadline, DeadlineExceeded, ReadOnlyViolation
-from nettrace.models import Flow, Outcome, Status
-from nettrace.readonly import _AWS_ALLOWED, AWS_IAM_PREFIX, aws_operation_allowed, install_aws_guard
+from norn import symmetry
+from norn.demo import PRESETS, install, sim_aws
+from norn.demo import lab
+from norn.drivers import aws
+from norn.engine import Tracer
+from norn.errors import CancelToken, Deadline, DeadlineExceeded, ReadOnlyViolation
+from norn.models import Flow, Outcome, Status
+from norn.readonly import _AWS_ALLOWED, AWS_IAM_PREFIX, aws_operation_allowed, install_aws_guard
 
 REGION = "us-east-1"
 ELB = lab.ACCT_SHARED
@@ -78,7 +78,7 @@ def test_new_operations_are_allowlisted_exactly() -> None:
 
 def test_policy_actions_equal_the_allowlist_in_both_copies() -> None:
     expected = {f"{AWS_IAM_PREFIX.get(s, s)}:{o}" for s, o in _AWS_ALLOWED if s != "sts"}
-    for path in (ROOT / "iam" / "nettrace-readonly-policy.json", ROOT / "src" / "nettrace" / "data" / "nettrace-readonly-policy.json"):
+    for path in (ROOT / "iam" / "norn-readonly-policy.json", ROOT / "src" / "norn" / "data" / "norn-readonly-policy.json"):
         pol = json.loads(path.read_text())
         actions = [a for st in pol["Statement"] for a in st["Action"]]
         assert set(actions) == expected and len(actions) == len(set(actions)), path
@@ -98,7 +98,7 @@ def test_botocore_names_elbv2_the_way_the_guard_and_policy_expect() -> None:
     boto3 = pytest.importorskip("boto3")
     from botocore.stub import Stubber
 
-    from nettrace.errors import ReadOnlyViolation as RV
+    from norn.errors import ReadOnlyViolation as RV
 
     session = install_aws_guard(boto3.Session(aws_access_key_id="x", aws_secret_access_key="y", region_name=REGION))
     client = session.client("elbv2")
@@ -594,8 +594,8 @@ def test_a_deadline_in_the_middle_of_the_nlb_walk_keeps_the_hops(monkeypatch: py
 
 # ---- the map ------------------------------------------------------------------------------------------------------------------
 def test_the_path_map_draws_the_new_components() -> None:
-    from nettrace.viz import svg as vsvg
-    from nettrace.viz.model import build_map
+    from norn.viz import svg as vsvg
+    from norn.viz.model import build_map
 
     out = vsvg.render_svg(build_map(trace().to_dict()))
     assert ">NLB<" in out and ">VPCE<" in out and "tools-nlb" in out

@@ -134,7 +134,7 @@ existing `PanoramaClient.config_get`.
 
 None of these are applied. Each is listed so it can be approved or rejected individually.
 
-**A. AWS (`readonly._AWS_ALLOWED`, `iam/nettrace-readonly-policy.json`)**
+**A. AWS (`readonly._AWS_ALLOWED`, `iam/norn-readonly-policy.json`)**
 - A1 `ec2:DescribeVpnConnections` (needs the scrubber from 1.3; blocks P2's AWS side if rejected)
 - A2 `ec2:DescribeCustomerGateways`
 - A3 `directconnect:DescribeConnections` (P5)
@@ -299,7 +299,7 @@ cached cloud-side data; if that data is stale, one filtered AWS/SCM call. Budget
 each through the existing `Clients` (same per-run cache, same `Deadline`, same audit path), and default
 **off** until decision 6 says otherwise (`--refresh-topology` or `topology.refresh_on_miss: true`).
 
-Store: `~/.cache/nettrace/topology.json` (alongside `addresses.json`; `NETTRACE_CACHE_DIR`), directory 0700,
+Store: `~/.cache/norn/topology.json` (alongside `addresses.json`; `NORN_CACHE_DIR`), directory 0700,
 file 0600, atomic write (temp file + `os.replace`, `O_NOFOLLOW`), `flock` because the web server runs two
 traces at once. It is **untrusted input on load**: schema-validate, cap size (5 MiB), device names must exist,
 IPs parse. The current `addresses.json` load is not validated; apply the same hardening there.
@@ -319,7 +319,7 @@ UNKNOWN link hop (trace -> INCOMPLETE, exit 4) in each of these:
 ## 3. Crawl algorithm
 
 ```
-nettrace topology crawl [scope flags]
+Norn topology crawl [scope flags]
   0. load inventory + CrawlPolicy (inventory `topology.crawl:` section; defaults below). Open audit.mode("crawl").
      audit.log("crawl", "-", "begin run=<id> limits=<...>", "ok").
   1. control planes (no per-device SSH), parallel, capped:
@@ -386,12 +386,12 @@ control characters stripped before logging.
 ## 4. CLI and UI surface
 
 ```
-nettrace topology crawl [--device NAME]... [--scope control-plane|devices|all] [--no-aws] [--no-prisma]
+Norn topology crawl [--device NAME]... [--scope control-plane|devices|all] [--no-aws] [--no-prisma]
                         [--max-devices N] [--max-depth N] [--timeout S] [--force] [--dry-run]
-nettrace topology show  [--kind K] [--confidence learned|inferred|declared] [--stale] [--device D]
+Norn topology show  [--kind K] [--confidence learned|inferred|declared] [--stale] [--device D]
                         [--as-inventory] [-o table|json|text]
-nettrace topology diff  [--against inventory|previous|FILE]
-nettrace topology clear                       # deletes only the topology cache file
+Norn topology diff  [--against inventory|previous|FILE]
+Norn topology clear                       # deletes only the topology cache file
 ```
 
 - `crawl --dry-run` prints the exact request list per device and class, and sends nothing. It is the
@@ -466,7 +466,7 @@ pass unchanged because declared links remain the default path.
 | Spoofed identity (neighbour claims to be `core-rtr1`) | wrong topology, wrong far end for a trace | keys are inventory name/serial/IP, never advertised names; one-sided claim = inferred; learned needs the far end's own session to agree; a device can only assert links it is an endpoint of |
 | Control characters / escape sequences / markup in names, descriptions, tags, CGW `DeviceName` | terminal injection, XSS in map/UI, log forging | sanitise at parse time (length cap, strip control chars); render only through `rich` escaping, `html.escape`, `esc()`; audit JSON caps; AWS tags and `DeviceName` are display-only, **never used for logic** |
 | Injection into commands | config or data exposure | CDP/LLDP interface names pass `safe_token` before use in `show interfaces <x>` (fail = skip + audit); IPs via `ipaddress`; PAN XML via `build_op`; AWS/SCM values as structured params; discovery allowlist is exact |
-| Neighbour flood / huge tables | memory, CPU on device and nettrace | row/output/command/device caps; truncation is an error, not a partial result; no full BGP/route tables |
+| Neighbour flood / huge tables | memory, CPU on device and Norn | row/output/command/device caps; truncation is an error, not a partial result; no full BGP/route tables |
 | Loops | infinite crawl | identity visited set, depth cap, deadline |
 | Secrets in responses | PSKs from `DescribeVpnConnections`; any key-bearing show | scrubber before cache/evidence/audit; discovery allowlist excludes key-bearing commands; evidence stored as digest, raw capped as today; secret sentinel test |
 | Cache poisoning / tampering | wrong links used in traces | 0600/0700, atomic write, `O_NOFOLLOW`, schema validation on load, size cap; the same hardening for `addresses.json` |
@@ -503,7 +503,7 @@ the owner wants pinned regardless of what devices say; credential mapping for ne
 1. Amend D5: allow learned topology at all? Only tunnel/attachment joins (P1-P2), or also CDP/LLDP/BGP (P3)?
 2. Approve, individually, the allowlist additions: A1-A7 (AWS + IAM), B1-B16 (Cisco discovery allowlist),
    C1-C12 (PAN-OS discovery allowlist), D1-D5 (SCM endpoint allowlist).
-3. Accept that `ec2:DescribeVpnConnections` lets the role read VPN pre-shared keys (scrubbed in nettrace,
+3. Accept that `ec2:DescribeVpnConnections` lets the role read VPN pre-shared keys (scrubbed in Norn,
    not preventable in IAM), or keep AWS VPN links manual.
 4. Inferred links: never forward (recommended, UNKNOWN) or forward with WARN.
 5. Learned links in traces: default on when corroborated (with `--no-learned`), or opt-in `--use-learned`.
@@ -516,7 +516,7 @@ the owner wants pinned regardless of what devices say; credential mapping for ne
 12. Prisma: confirm SCM vs Panorama (V6); and whether any non-GET API (Insights, POST) may be an exception.
 13. New exit code 5 for `topology diff` and the additive `link` field in trace JSON.
 14. Add `service` to the `AwsEnv.backend_override` seam (needed for DX simulation).
-15. Where the store lives: `~/.cache/nettrace/topology.json` (proposed, never committed) or beside the inventory.
+15. Where the store lives: `~/.cache/norn/topology.json` (proposed, never committed) or beside the inventory.
 
 ## 9. Summary
 

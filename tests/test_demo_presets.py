@@ -1,8 +1,8 @@
 import pytest
 
-from nettrace.demo import PRESETS, install
-from nettrace.engine import Tracer
-from nettrace.models import Flow
+from norn.demo import PRESETS, install
+from norn.engine import Tracer
+from norn.models import Flow
 
 
 @pytest.fixture(scope="module")

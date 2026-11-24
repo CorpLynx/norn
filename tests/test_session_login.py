@@ -1,4 +1,4 @@
-"""One-time login code -> HttpOnly session cookie; the cookie needs X-Nettrace-Client (CSRF) on the API."""
+"""One-time login code -> HttpOnly session cookie; the cookie needs X-Norn-Client (CSRF) on the API."""
 import http.client
 import json
 import threading
@@ -7,11 +7,11 @@ from importlib import resources
 
 import pytest
 
-from nettrace.demo import install
-from nettrace.web import server
+from norn.demo import install
+from norn.web import server
 
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
-CLIENT = {"X-Nettrace-Client": "1"}
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
+CLIENT = {"X-Norn-Client": "1"}
 
 
 class Clock:
@@ -79,7 +79,7 @@ def test_expired_code_is_401(live):
 def test_login_response_headers_and_cookie_flags(live):
     app, port, _ = live
     r = _login(app, port)
-    assert r.getheader("Set-Cookie") == f"nettrace_session={app.token}; HttpOnly; SameSite=Strict; Path=/"
+    assert r.getheader("Set-Cookie") == f"norn_session={app.token}; HttpOnly; SameSite=Strict; Path=/"
     assert r.getheader("Referrer-Policy") == "no-referrer" and r.getheader("Cache-Control") == "no-store"
     assert app.token not in r.getheader("Location") and app.login_code is None
 
@@ -89,13 +89,13 @@ def test_cookie_with_client_header_works_without_it_is_refused(live):
     cookie = _cookie(_login(app, port))
     assert _req(port, "GET", "/api/bootstrap", {"Cookie": cookie, **CLIENT})[0] == 200
     assert _req(port, "GET", "/api/bootstrap", {"Cookie": cookie})[0] == 403
-    assert _req(port, "GET", "/api/bootstrap", {"Cookie": "nettrace_session=wrong", **CLIENT})[0] == 401
+    assert _req(port, "GET", "/api/bootstrap", {"Cookie": "norn_session=wrong", **CLIENT})[0] == 401
     assert _req(port, "GET", "/api/bootstrap", CLIENT)[0] == 401
 
 
 def test_header_token_still_works_and_query_token_refused(live):
     app, port, _ = live
-    assert _req(port, "GET", "/api/bootstrap", {"X-Nettrace-Token": app.token})[0] == 200
+    assert _req(port, "GET", "/api/bootstrap", {"X-Norn-Token": app.token})[0] == 200
     assert _req(port, "GET", f"/api/bootstrap?token={app.token}", CLIENT)[0] == 401
     assert _req(port, "GET", f"/api/bootstrap?token={app.token}&c={app.token}")[0] == 401
 
@@ -133,6 +133,6 @@ def test_logs_never_contain_the_query_string(live, capsys):
 
 def test_app_html_uses_cookie_session_and_client_header():
     assert "prompt(" not in APP_HTML and "localStorage" not in APP_HTML and "sessionStorage" not in APP_HTML
-    assert "X-Nettrace-Token" not in APP_HTML and 'HASH.get("token")' not in APP_HTML
-    assert '"X-Nettrace-Client": "1"' in APP_HTML and 'credentials: "same-origin"' in APP_HTML
-    assert "Session ended (the server was restarted). Run `nettrace serve` again" in APP_HTML
+    assert "X-Norn-Token" not in APP_HTML and 'HASH.get("token")' not in APP_HTML
+    assert '"X-Norn-Client": "1"' in APP_HTML and 'credentials: "same-origin"' in APP_HTML
+    assert "Session ended (the server was restarted). Run `norn serve` again" in APP_HTML

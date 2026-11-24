@@ -3,14 +3,14 @@ from importlib import resources
 
 import pytest
 
-from nettrace.demo import PRESETS, install
-from nettrace.engine import Tracer
-from nettrace.models import Flow
-from nettrace.viz.html import render_html
-from nettrace.viz.model import build_map
-from nettrace.viz.svg import render_svg
+from norn.demo import PRESETS, install
+from norn.engine import Tracer
+from norn.models import Flow
+from norn.viz.html import render_html
+from norn.viz.model import build_map
+from norn.viz.svg import render_svg
 
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
 EVIL = "<img src=x onerror=alert(1)>"
 EVIL_SCRIPT = "</script><script>alert(2)</script>"
 

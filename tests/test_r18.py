@@ -8,13 +8,13 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from nettrace import engine
-from nettrace.demo import install
-from nettrace.demo.lab import PRESETS
-from nettrace.drivers.cisco_iosxe import CiscoClient
-from nettrace.inventory import load_inventory
-from nettrace.models import Flow, Outcome, Status
-from nettrace.web import server
+from norn import engine
+from norn.demo import install
+from norn.demo.lab import PRESETS
+from norn.drivers.cisco_iosxe import CiscoClient
+from norn.inventory import load_inventory
+from norn.models import Flow, Outcome, Status
+from norn.web import server
 
 CMD = "show ip interface brief"
 
@@ -133,7 +133,7 @@ def test_partial_body_gets_408(monkeypatch):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     try:
         s = socket.create_connection(("127.0.0.1", port), timeout=8)
-        s.sendall((f"POST /api/trace HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Nettrace-Token: {app.token}\r\n"
+        s.sendall((f"POST /api/trace HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Norn-Token: {app.token}\r\n"
                    "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"src\"").encode())
         t0 = time.monotonic()
         data = s.recv(4096)  # never send the rest
@@ -148,8 +148,8 @@ def test_partial_body_gets_408(monkeypatch):
 
 # ---- 4. cache validation ---------------------------------------------------------------------
 def _inv_with_cache(tmp_path, monkeypatch, content):
-    inv = install()  # install() points NETTRACE_CACHE_DIR at its own dir; override after it
-    monkeypatch.setenv("NETTRACE_CACHE_DIR", str(tmp_path / "cache"))
+    inv = install()  # install() points NORN_CACHE_DIR at its own dir; override after it
+    monkeypatch.setenv("NORN_CACHE_DIR", str(tmp_path / "cache"))
     (tmp_path / "cache").mkdir(exist_ok=True)
     (tmp_path / "cache" / "addresses.json").write_text(content if isinstance(content, str) else json.dumps(content))
     return load_inventory(inv.path)
@@ -178,7 +178,7 @@ def test_malformed_cache_ignored(tmp_path, monkeypatch, content):
 # ---- 5. merge, atomicity, ambiguity ----------------------------------------------------------
 def _fresh(tmp_path, monkeypatch):
     inv = install()
-    monkeypatch.setenv("NETTRACE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("NORN_CACHE_DIR", str(tmp_path / "cache"))
     return inv
 
 

@@ -7,14 +7,14 @@ from typing import Any
 
 import pytest
 
-from nettrace.demo import install, lab, sim_aws
-from nettrace.drivers import aws
-from nettrace.drivers.aws import AwsEnv
-from nettrace.engine import Tracer
-from nettrace.models import Flow
-from nettrace.readonly import _AWS_ALLOWED, AWS_IAM_PREFIX, aws_operation_allowed
-from nettrace.web import aws_map
-from nettrace.web.topology import Locator, overlay
+from norn.demo import install, lab, sim_aws
+from norn.drivers import aws
+from norn.drivers.aws import AwsEnv
+from norn.engine import Tracer
+from norn.models import Flow
+from norn.readonly import _AWS_ALLOWED, AWS_IAM_PREFIX, aws_operation_allowed
+from norn.web import aws_map
+from norn.web.topology import Locator, overlay
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -150,7 +150,7 @@ def test_aws_text_is_cleaned_and_the_ui_escapes_it(inv: Any, model: dict[str, An
     assert names and all("\x00" not in x and " " not in x and len(x) <= 80 for x in names)
     blob = json.dumps(t)
     assert " " not in blob and "\\u0000" not in blob
-    html = (ROOT / "src" / "nettrace" / "web" / "static" / "app.html").read_text()
+    html = (ROOT / "src" / "norn" / "web" / "static" / "app.html").read_text()
     # every interpolation of map text in the group, node and detail renderers goes through esc()
     for snippet in ("${esc(g.label)}", "${esc(g.meta)}", "${esc(n.full || n.label)}", "${esc(sec.title)}",
                     "${esc(r[0])}", "${esc(r[1])}", "${esc(i)}"):
@@ -180,7 +180,7 @@ def test_allowlist_policy_and_size_agree() -> None:
     for bad in ("RunInstances", "TerminateInstances", "DescribeInstanceAttribute", "GetConsoleOutput", "DescribeInternetGateways"):
         assert not aws_operation_allowed("ec2", bad)
     expected = {f"{AWS_IAM_PREFIX.get(s, s)}:{o}" for s, o in _AWS_ALLOWED if s != "sts"}
-    for p in (ROOT / "iam" / "nettrace-readonly-policy.json", ROOT / "src" / "nettrace" / "data" / "nettrace-readonly-policy.json"):
+    for p in (ROOT / "iam" / "norn-readonly-policy.json", ROOT / "src" / "norn" / "data" / "norn-readonly-policy.json"):
         assert set(json.loads(p.read_text())["Statement"][0]["Action"]) == expected
     doc = aws.session_policy()
     assert doc is not None and "ec2:DescribeInstances" in doc and len(doc) <= 2048

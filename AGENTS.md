@@ -1,4 +1,4 @@
-# nettrace: context for AI assistants
+# norn: context for AI assistants
 
 Read this first. It covers what the tool is for, the rules it must keep, where the code lives,
 and where to look next. Detail lives in `docs/`:
@@ -8,7 +8,7 @@ and where to look next. Detail lives in `docs/`:
 | `docs/architecture.md` | changing the engine, adding a driver, or debugging a trace |
 | `docs/gaps-and-roadmap.md` | picking up the next piece of work, or judging whether a result can be trusted |
 | `docs/decisions.md` | wondering why something is built the way it is (and before reversing it) |
-| `docs/discovery-spec.md` | building the topology crawler (`nettrace topology ...`); rationale is in `docs/topology-discovery-design.md` |
+| `docs/discovery-spec.md` | building the topology crawler (`norn topology ...`); rationale is in `docs/topology-discovery-design.md` |
 | `docs/design-guide.md` | changing the web UI: colour, type, layout, components, motion (the UI is branded "Norn") |
 | `README.md` | user-facing install, configuration and command reference |
 
@@ -20,19 +20,19 @@ The owner runs a mixed network:
 - Prisma Access (mobile users, remote networks, service connections);
 - AWS across several accounts and regions (Transit Gateways, VPCs, security groups, NACLs, GWLB).
 
-`nettrace` takes a source IP, a destination IP and optionally a port and protocol. It walks the path
+`norn` takes a source IP, a destination IP and optionally a port and protocol. It walks the path
 hop by hop and asks each component live how it would handle that flow: routing, ACLs, NAT, firewall
 policy, security groups and NACLs. It then prints a per-hop PASS/BLOCK table in the terminal. The goal is
 to answer "why can't A reach B on port X, and where exactly does it stop?" without logging into five
 consoles.
 
-CLI style copies the AWS CLI: `nettrace <service> <command> --flags`, with `--output table|json|text`
+CLI style copies the AWS CLI: `norn <service> <command> --flags`, with `--output table|json|text`
 and `--query` (JMESPath) accepted anywhere on the line.
 
 ## Hard rules (do not break)
 
-1. **Read-only, always.** Nothing nettrace sends may change state. This is enforced in code by
-   `src/nettrace/readonly.py`, and every new request path must go through it:
+1. **Read-only, always.** Nothing Norn sends may change state. This is enforced in code by
+   `src/norn/readonly.py`, and every new request path must go through it:
    - Cisco: an ALLOWLIST of full-word `show` commands (`readonly.check_cisco_command`; IOS abbreviates, so never a
      deny list or prefix rule); arguments are only IPv4 addresses and `safe_token` names. Same guard for the console.
    - PAN-OS/Panorama XML API: `type=op` with `<show>` or `<test>` roots only, or `type=config` with
@@ -48,17 +48,17 @@ and `--query` (JMESPath) accepted anywhere on the line.
      Device I/O runs under a per-device lock (a second command to a busy device gets 429); the global `console_lock`
      guards only the session table and rate limit, so one slow device never blocks the others. `App.history` is
      under `history_lock`. POST bodies must arrive within `BODY_DEADLINE` (10 s) or the answer is 408.
-   - Every request sent or refused is appended to the audit log (`src/nettrace/audit.py`,
-     `~/.local/state/nettrace/audit.log`, override `NETTRACE_AUDIT_LOG`; tests must set it; a symlinked log or
+   - Every request sent or refused is appended to the audit log (`src/norn/audit.py`,
+     `~/.local/state/norn/audit.log`, override `NORN_AUDIT_LOG`; tests must set it; a symlinked log or
      directory is never followed, the file is 0600; demo-lab runs add `"demo": true`). Requests only,
      never responses or credentials. This includes the SCM token POST and Netmiko's login prep (`terminal length/width`, `enable`). New request paths must call `audit.log` / `audit.refused`.
    - AWS: a botocore `before-call` hook allows only an exact allowlist of (service, operation) pairs
-     (the EC2 reads in `iam/nettrace-readonly-policy.json`, plus the PrivateLink reads `ec2:DescribeVpcEndpointServices` and
+     (the EC2 reads in `iam/norn-readonly-policy.json`, plus the PrivateLink reads `ec2:DescribeVpcEndpointServices` and
      `ec2:DescribeVpcEndpointServiceConfigurations` and six ELB v2 reads: `DescribeLoadBalancers`, `DescribeListeners`,
      `DescribeTargetGroups`, `DescribeTargetHealth`, `DescribeTargetGroupAttributes`, `DescribeLoadBalancerAttributes`; botocore calls the
      service `elbv2`, the IAM prefix is `elasticloadbalancing`, see D21) and `sts:AssumeRole` (900 s, that policy as the
-     inline session `Policy`, which fails closed: packaged in `nettrace/data/`, AssumeRole is refused if it cannot be
-     loaded or is over 2048 chars unless `NETTRACE_ALLOW_NO_SESSION_POLICY=1`; session name `nettrace-<user>-<host>`, re-assumed once on `ExpiredToken`;
+     inline session `Policy`, which fails closed: packaged in `norn/data/`, AssumeRole is refused if it cannot be
+     loaded or is over 2048 chars unless `NORN_ALLOW_NO_SESSION_POLICY=1`; session name `norn-<user>-<host>`, re-assumed once on `ExpiredToken`;
      cross-account roles need `external_id_env` when `aws.base_account_id` is set, else a warning).
      Do **not** add Reachability Analyzer or Network Access Analyzer calls. Those
      create resources and cost money per run (see `docs/decisions.md`).
@@ -66,14 +66,14 @@ and `--query` (JMESPath) accepted anywhere on the line.
    configs. PAN-OS hops ask the firewall itself (`test ...-policy-match`, `fib-lookup`). Only fall back to
    evaluating configuration where no live API exists (Prisma Access policy; AWS, whose control plane
    *is* configuration).
-3. **Never guess.** If a rule or ACL entry depends on something nettrace can't evaluate (App-ID, user
+3. **Never guess.** If a rule or ACL entry depends on something Norn can't evaluate (App-ID, user
    groups, object-groups, FQDN objects, URL categories), report it as uncertain (`UNKNOWN`/`WARN`, or an
    `uncertain` list). Never assume it matched or didn't match. A query the device failed to answer
    (`panos.Unavailable`) is not "not configured". A deny or an allow below an uncertain Prisma rule is UNKNOWN (a rule with a `schedule` is uncertain). A Cisco ingress inferred from the route back is WARN. Cisco ECMP
    and policy routing are WARN (alternatives listed), never a silent pick. A hop with no route adds BGP and static-route evidence
    (`drivers/cisco_routing.py`, `drivers/panos_routing.py`, D17): it never turns a BLOCK into a PASS, unreadable output is "not
    interpreted" (never "no routes"), and if that evidence shows a usable route while the lookup found none the hop is UNKNOWN. NAT, a zone-based firewall or `ip inspect` on a Cisco hop's ingress or egress
-   interface makes that hop UNKNOWN (detail line names the feature and interface; nettrace evaluates none of them). An IPv6 source or destination is
+   interface makes that hop UNKNOWN (detail line names the feature and interface; Norn evaluates none of them). An IPv6 source or destination is
    UNKNOWN "IPv6 is not evaluated" at every driver entry point (`steps.ipv6_unknown`) before any command is sent. Several ENIs with one IP raise
    `AmbiguousEni`. A trace has an overall deadline (`errors.Deadline`, default 120 s, `trace_timeout` /
    `--timeout`); every new request path must call `deadline.check()` before it sends (it also raises `Cancelled`
@@ -89,12 +89,12 @@ and `--query` (JMESPath) accepted anywhere on the line.
    untrusted input.
 6. **Simulation goes only through the transport seams.** These are `CiscoClient.connection_override`,
    `XmlApi.session_override`, `ScmClient.transport_override` and `AwsEnv.backend_override`. The demo
-   lab (`nettrace.demo.lab.install()`) and tests plug in there, *below* the read-only guards. Driver,
+   lab (`norn.demo.lab.install()`) and tests plug in there, *below* the read-only guards. Driver,
    engine and guard code must never branch on "demo". `AwsEnv` with a backend still applies
    the same allowlist (`check_aws_operation`).
 7. **The web server stays local and authenticated.** It binds to 127.0.0.1, checks the per-run session
-   secret (the `X-Nettrace-Token` header for scripts/tests, or the `nettrace_session` cookie, which must be sent with the
-   custom header `X-Nettrace-Client: 1`), the Host and Origin headers, and JSON-only bodies up to 64 KiB. The cookie
+   secret (the `X-Norn-Token` header for scripts/tests, or the `norn_session` cookie, which must be sent with the
+   custom header `X-Norn-Client: 1`), the Host and Origin headers, and JSON-only bodies up to 64 KiB. The cookie
    (`HttpOnly; SameSite=Strict; Path=/`, session-only, no Domain/Max-Age) is issued by `GET /?c=<code>`, where the code is a
    separate one-time login code (60 s, single use, memory only). No route mints codes; restart for a new one. `POST /api/trace/cancel`
    `{id}` is one of those authenticated routes: it only sets a cooperative cancel flag (`CancelToken`) that the
@@ -104,15 +104,15 @@ and `--query` (JMESPath) accepted anywhere on the line.
    `--host` option, CORS, or unauthenticated API routes. Console commands must keep going through
    `CiscoClient.show` / `PanosClient.request`, so the guards apply. `serve` opens the browser by default (`--no-open` only prints the URL; `--open` is a no-op alias)
    at `http://127.0.0.1:PORT/?c=<code>` via `launch_browser`, which drops
-   `NETTRACE_*`/`AWS_*` and credential-like names (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`, `*CRED*`) from the browser's environment.
+   `NORN_*`/`AWS_*` and credential-like names (`*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_KEY`, `*CRED*`) from the browser's environment.
    The code is in argv (visible to `ps`), which is acceptable only because it is single-use and expires in 60 s. Never pass the session
    secret in argv, env, a URL or a log; never log query strings. Console limits:
    one session per device, 1 s between commands, 60 s idle disconnect, 256 KiB output; Cisco SSH refuses
    logins for 5 min after an auth failure.
 8. **TLS and SSH stay verified.** `verify_tls: false` under `defaults:` or `panorama:` needs env
-   `NETTRACE_ALLOW_INSECURE_TLS=1` (per-device false is allowed with a warning); a string `verify_tls` must be an
+   `NORN_ALLOW_INSECURE_TLS=1` (per-device false is allowed with a warning); a string `verify_tls` must be an
    existing CA bundle. A missing/changed SSH host key is a `DeviceError` telling the user to verify with `ssh`;
-   never suggest `ssh_strict: false` (in `defaults:` it needs `NETTRACE_ALLOW_INSECURE_SSH=1`; per device it warns by name). AWS clients use `boto_config()` (5 s connect, 20 s read, standard x3);
+   never suggest `ssh_strict: false` (in `defaults:` it needs `NORN_ALLOW_INSECURE_SSH=1`; per device it warns by name). AWS clients use `boto_config()` (5 s connect, 20 s read, standard x3);
    PAN-OS/SCM reads retry once on a timeout only.
 9. **Artifacts are private.** Maps go through `cli.write_private` (0600) and drop hop evidence unless
    `--with-evidence` (then the HTML shows a "do not share" banner). Evidence is capped (Cisco/PAN-OS 4000
@@ -126,12 +126,12 @@ and `--query` (JMESPath) accepted anywhere on the line.
 
 - v0.4.0. It works end to end in simulation: a custom EC2 simulator for AWS (`demo/sim_aws.py`), canned Cisco, PAN-OS, Panorama and SCM
   answers. The demo lab's 19 presets (12 original + `guest-nat`, `ipv6-not-evaluated` + the 3 `return-*` scenarios + the 2 PrivateLink/NLB ones) all give their expected outcome (`tests/test_demo_presets.py`).
-- Path maps: `trace run --map x.html|x.svg` / `--open` and `nettrace viz render` draw a NetBrain-style
-  map from the trace JSON (`src/nettrace/viz/`). The HTML is a single offline file.
+- Path maps: `trace run --map x.html|x.svg` / `--open` and `norn viz render` draw a NetBrain-style
+  map from the trace JSON (`src/norn/viz/`). The HTML is a single offline file.
 - Demo lab plus web UI:
-  - `nettrace demo serve` and `nettrace serve` (real inventory) start a localhost UI with a topology
+  - `norn demo serve` and `norn serve` (real inventory) start a localhost UI with a topology
     canvas, multi-packet flow animation (play/pause/step/replay/speed; stepping while paused keeps the stream frozen), event list, inspector and read-only device console.
-  - `--demo` on any command runs it against the simulated Acme Corp lab (`src/nettrace/demo/`).
+  - `--demo` on any command runs it against the simulated Acme Corp lab (`src/norn/demo/`).
   **First live run 2026-11-14** (D20): AWS (four accounts, Transit Gateway, cross-account) and one VM-Series 11.1 reached
   directly, against the aws-networking-lab; three bugs found and fixed. Still never run against Panorama, Prisma Access or
   Cisco devices, PAN-OS advanced routing, or AWS load balancers / PrivateLink (D21 follows them in simulation only).
@@ -147,7 +147,7 @@ and `--query` (JMESPath) accepted anywhere on the line.
 ## Code map
 
 ```
-src/nettrace/
+src/norn/
   cli.py            click commands; AWS-style global-option hoisting; exit codes
   engine.py         Tracer: locate source -> loop {driver step -> resolve next position}; trace_with_return (G15)
   symmetry.py       reverse flow + forward/return comparison (structured fields only)
@@ -187,7 +187,7 @@ src/nettrace/
     prisma.py       SCM client + config-based rule evaluator
     aws.py          AwsEnv (sessions, cached calls, lookups) + AwsWalker (SG/NACL/RT/TGW/GWLB/NAT/...)
 inventory.example.yaml   annotated inventory; real one is inventory.yaml (git-ignored)
-iam/nettrace-readonly-policy.json   minimal IAM policy for the per-account role
+iam/norn-readonly-policy.json   minimal IAM policy for the per-account role
 ```
 
 ## Working on it
@@ -195,18 +195,18 @@ iam/nettrace-readonly-policy.json   minimal IAM policy for the per-account role
 ```bash
 cd tracer
 python3 -m venv .venv && .venv/bin/pip install -e .
-.venv/bin/nettrace --help
-.venv/bin/nettrace -i inventory.example.yaml inventory list      # works offline
-.venv/bin/nettrace demo scenarios                                # every preset's expected outcome
-.venv/bin/nettrace demo serve                                    # UI on 127.0.0.1:8765
-.venv/bin/pytest -q                                              # tests (set NETTRACE_AUDIT_LOG; conftest does)
+.venv/bin/norn --help
+.venv/bin/norn -i inventory.example.yaml inventory list      # works offline
+.venv/bin/norn demo scenarios                                # every preset's expected outcome
+.venv/bin/norn demo serve                                    # UI on 127.0.0.1:8765
+.venv/bin/pytest -q                                              # tests (set NORN_AUDIT_LOG; conftest does)
 .venv/bin/ruff check src --select F,E9,B --ignore B008           # lint used during build
 ```
 
 - Python 3.10+ (developed on 3.15). Runtime dependencies are in `pyproject.toml`. `moto` (only a mocking option, no test imports it) and `ruff` were
   installed into `.venv` for development only.
-- Quickest regression check: every preset in `nettrace.demo.lab.PRESETS` has an `expect` outcome.
-  Run them all with `nettrace --demo trace run ... -o json` and compare. When changing a driver, also
+- Quickest regression check: every preset in `norn.demo.lab.PRESETS` has an `expect` outcome.
+  Run them all with `norn --demo trace run ... -o json` and compare. When changing a driver, also
   change the matching simulator if the device's real output format is what changed.
 - To verify behaviour without real devices, you can also mock at the client boundary: `CiscoClient.show`,
   `requests.Session.post` for PAN-OS and Panorama (switch on URL and the `target` form field),
@@ -220,7 +220,7 @@ python3 -m venv .venv && .venv/bin/pip install -e .
 - Return path (`trace run --return`, UI checkbox, `"return": true`): OFF by default (it doubles the read-only queries).
   Forward BLOCKED/INCOMPLETE/EXITED skips it (Symmetry NOT_RUN). With a delivered forward path: return BLOCKED by a
   stateless hop -> exit 3, return INCOMPLETE or symmetry UNKNOWN -> 4, ASYMMETRIC -> 0 with a warning. A deny by a
-  stateful hop (PAN-OS, Prisma, SG) on the return flow is INCOMPLETE, not BLOCKED: nettrace evaluates the return flow as a
+  stateful hop (PAN-OS, Prisma, SG) on the return flow is INCOMPLETE, not BLOCKED: Norn evaluates the return flow as a
   new session and does not read session tables. Exception (D20): the security groups of the forward source ENI, and of
   the destination ENI when there was no source NAT, pass the reply as a recorded stateful PASS naming the forward hop
   (`symmetry.stateful_reply_enis`), because AWS security groups are stateful per ENI. A TGW is compared by its

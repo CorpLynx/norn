@@ -1,5 +1,5 @@
-from nettrace.drivers.cisco_acl import evaluate_acl
-from nettrace.models import Flow
+from norn.drivers.cisco_acl import evaluate_acl
+from norn.models import Flow
 
 EXT = """Extended IP access list EDGE_IN
     10 deny tcp host 10.1.10.25 any eq telnet (5 matches)

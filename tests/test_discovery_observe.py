@@ -10,17 +10,17 @@ import json
 import pytest
 from defusedxml import ElementTree as SafeET
 
-from nettrace.discovery.join import join
-from nettrace.discovery.merge import merge
-from nettrace.discovery.model import TunnelEnd
-from nettrace.discovery.observe import provenance_factory
-from nettrace.discovery.observe import aws as oaws
-from nettrace.discovery.observe import cisco, panos, scm
-from nettrace.discovery.plan import plan
-from nettrace.discovery.store import RunRecord, StoreState
-from nettrace.discovery.view import Found, TopologyView, Unusable
-from nettrace.errors import DeviceError, InventoryError
-from nettrace.inventory import LinkEnd, load_inventory
+from norn.discovery.join import join
+from norn.discovery.merge import merge
+from norn.discovery.model import TunnelEnd
+from norn.discovery.observe import provenance_factory
+from norn.discovery.observe import aws as oaws
+from norn.discovery.observe import cisco, panos, scm
+from norn.discovery.plan import plan
+from norn.discovery.store import RunRecord, StoreState
+from norn.discovery.view import Found, TopologyView, Unusable
+from norn.errors import DeviceError, InventoryError
+from norn.inventory import LinkEnd, load_inventory
 
 T0 = 1_800_000_000.0
 P = provenance_factory("rtr1", "r1", T0)
@@ -44,7 +44,7 @@ links:
 
 @pytest.fixture(autouse=True)
 def _cache(tmp_path, monkeypatch):
-    monkeypatch.setenv("NETTRACE_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("NORN_CACHE_DIR", str(tmp_path / "cache"))
 
 
 def _inv(tmp_path, extra=""):
@@ -306,7 +306,7 @@ TOPO = "topology: {ttl_fresh: 3600, ttl_max: 86400}\n"
 
 
 def _state(inv, *ends: TunnelEnd, t=T0):
-    from nettrace.discovery.model import AwsVpn, Provenance
+    from norn.discovery.model import AwsVpn, Provenance
     vpn = lambda ip, att="tgw-attach-0abc": AwsVpn("network", "us-east-1", "vpn-0abc", ip, "203.0.113.1", "tgw-0abc",  # noqa: E731
                                                    None, att, "up", Provenance("aws", "aws:network/us-east-1", t, "r1", "d"))
     obs = list(ends) + [vpn("52.0.0.1"), vpn("52.0.0.2")]
@@ -316,7 +316,7 @@ def _state(inv, *ends: TunnelEnd, t=T0):
 
 
 def _tun(dev, intf, local, peer, t=T0):
-    from nettrace.discovery.model import Provenance
+    from norn.discovery.model import Provenance
     return TunnelEnd(dev, intf, local, peer, "ipsec", "up", Provenance("cisco", dev, t, "r1", "d"))
 
 

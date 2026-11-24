@@ -1,10 +1,30 @@
 # Decision log
 
-Short records of choices made while building nettrace. Each one says why it was made, so a later
+Short records of choices made while building norn. Each one says why it was made, so a later
 change can be judged against the original reason. Newest first.
 
+## D23. Renamed to Norn (2026-11-24)
+The tool was `nettrace` in code and docs while the UI was already branded Norn. One name now, everywhere. This is a clean
+break: there are no users yet, so there are no `nettrace` aliases, no fallback environment variables and no deprecation
+shims. A second script or an `NETTRACE_*` fallback would be one more thing to keep working, and one more place a stale name
+could hide. Older entries in this log use the new names (the identifiers they mention are the current ones).
+- **Package and command:** `src/nettrace/` -> `src/norn/`, imports `nettrace.*` -> `norn.*`, project and console script
+  `nettrace` -> `norn` (no second script), `NetTraceError` -> `NornError`, logger and server banner `nettrace` -> `norn`.
+- **Environment:** every `NETTRACE_*` -> `NORN_*` with the same suffix (`NORN_INVENTORY`, `NORN_AUDIT_LOG`,
+  `NORN_CACHE_DIR`, `NORN_ALLOW_INSECURE_TLS`, `NORN_ALLOW_INSECURE_SSH`, `NORN_ALLOW_NO_SESSION_POLICY`,
+  `NORN_AWS_EXTERNAL_ID`, the `NORN_*_API_KEY` / `_USERNAME` / `_PASSWORD` / `_SECRET` examples, and the rest). The browser
+  launcher now drops `NORN_*` (still `AWS_*` and credential-like names).
+- **HTTP:** `X-Nettrace-Token` -> `X-Norn-Token`, `X-Nettrace-Client` -> `X-Norn-Client`, cookie `nettrace_session` ->
+  `norn_session` (`__Host-nettrace_oauth` -> `__Host-norn_oauth` in the auth spec). The checks are unchanged.
+- **Paths:** `~/.local/state/nettrace/audit.log` -> `~/.local/state/norn/audit.log`, `~/.cache/nettrace/` ->
+  `~/.cache/norn/`, `~/.nettrace/inventory.yaml` -> `~/.norn/inventory.yaml`.
+- **AWS:** STS session name `nettrace-<user>-<host>` -> `norn-<user>-<host>`; `iam/nettrace-readonly-policy.json` ->
+  `iam/norn-readonly-policy.json` and `src/norn/data/nettrace-readonly-policy.json` ->
+  `src/norn/data/norn-readonly-policy.json` (content unchanged); role name `NetTraceReadOnly` -> `NornReadOnly`.
+- **Consequence:** an existing audit log, discovery cache or `~/.nettrace/` inventory is not read at its old path; move it by hand.
+
 ## D22. The live AWS map reads instance names with `ec2:DescribeInstances` (2026-11-15)
-`nettrace serve` (with `aws:` accounts in the inventory) and `nettrace aws map` draw the real AWS network: accounts > VPCs >
+`norn serve` (with `aws:` accounts in the inventory) and `norn aws map` draw the real AWS network: accounts > VPCs >
 subnets > hosts, NAT and internet gateways, VPC endpoints, NLBs with targets and health, and the Transit Gateway
 (`web/aws_map.py`; `--no-aws-map` turns it off). It reads once at startup (a restart rebuilds it; there is no refresh route) with
 calls that already existed (VPCs, subnets, ENIs, security groups, route tables, NAT gateways, endpoints, TGW, ELB v2 reads) and
@@ -135,10 +155,10 @@ VM-Series 11.1 in routed mode, reached `via: direct` with a read-only `superread
 expected-reachability matrix was traced and compared; after these fixes all 23 traceable checks match (DNS checks skipped).
 - **TGW route search (V9 refuted as written).** Real AWS wants different value forms per filter and answers the wrong form
   with an empty list, not an error: `route-search.longest-prefix-match` takes a bare address (`10.0.20.113/32` finds
-  nothing), `route-search.supernet-of-match` takes a CIDR (`10.0.20.113` finds nothing). nettrace sent `/32` to the
+  nothing), `route-search.supernet-of-match` takes a CIDR (`10.0.20.113` finds nothing). Norn sent `/32` to the
   longest-prefix filter, so every TGW hop was "no route": a false BLOCK on every cross-VPC flow. Now: longest-prefix with
   the bare address; an empty answer is confirmed with supernet-of-match (`/32`) before it can mean "no route"; any
-  `NetTraceError` (refusal, deadline, cancel) still propagates. `demo/sim_aws.py` now answers both filters exactly like
+  `NornError` (refusal, deadline, cancel) still propagates. `demo/sim_aws.py` now answers both filters exactly like
   AWS, so a regression fails the tests (`tests/test_aws_live_findings.py`).
 - **Return path: a security group passes the reply of the request it passed (amends D16).** D16 reported every stateful
   deny on the return flow as INCOMPLETE. On AWS that made every `--return` trace INCOMPLETE at the source's own security
@@ -192,9 +212,9 @@ expected-reachability matrix was traced and compared; after these fixes all 23 t
   (5); a stale link is used with WARN (6); new exit code 5 for `topology diff`, crawl exits 4 when a subject did not
   answer (8); store at `<cache_dir>/topology.json` (9); fresh 1 h, max 24 h, cooldown 15 min, 200 devices, 4 sessions (10).
 - **Still open, and nothing depends on them yet:** decision 2 (each guard addition, B6, B7, C1, C2, C4, C11, A1, A2,
-  D1 to D5), decision 3 (the AWS role can read VPN pre-shared keys; nettrace drops them with a field keep-list, IAM cannot)
+  D1 to D5), decision 3 (the AWS role can read VPN pre-shared keys; Norn drops them with a field keep-list, IAM cannot)
   and decision 7 (Prisma via SCM or Panorama). No guard changes until each is approved; M2 waits for them.
-- **Built so far:** M0 and M1 (`src/nettrace/discovery/`: model, policy, store, join, merge), plus pure parsers for every
+- **Built so far:** M0 and M1 (`src/norn/discovery/`: model, policy, store, join, merge), plus pure parsers for every
   observer, the AWS and SCM field keep-lists, the dry-run plan and the topology view. They send nothing. Without a
   `topology:` section no store is read and no trace result changes.
 - **SCM keys too.** `ike-gateways` (D4) returns the IKE pre-shared key, so the SCM answer gets a keep-list like AWS.
@@ -208,7 +228,7 @@ expected-reachability matrix was traced and compared; after these fixes all 23 t
   At most 3 extra Cisco commands (BGP host lookup, BGP summary, static table). PAN-OS: one config `show` of the static-route
   table and one BGP peer `show`. Nothing extra is sent when a route exists.
 - **Evidence never changes the verdict, with one exception.** BLOCK stays BLOCK. If BGP shows a best path, or the static table
-  marks a matching route active, while the forwarding lookup found none, the sources disagree and nettrace cannot tell which
+  marks a matching route active, while the forwarding lookup found none, the sources disagree and Norn cannot tell which
   is right: the hop is UNKNOWN and the trace INCOMPLETE (rule 3). A policy-routing hop was already UNKNOWN.
 - **Unreadable output is "not interpreted", never "no routes".** A command the device rejects (BGP not running, command
   missing on the image) is a detail line. A deadline or cancel is not swallowed.
@@ -229,13 +249,13 @@ expected-reachability matrix was traced and compared; after these fixes all 23 t
 - **Default off.** It doubles the read-only queries to devices, Panorama and AWS, so it is a flag (`--return`), a checkbox
   and a JSON field, never implicit. The forward JSON and exit codes are unchanged without it.
 - **Only after a REACHABLE forward trace.** Otherwise there is no path to compare (NOT_RUN). EXITED is excluded because the
-  destination is outside the known networks and the reverse trace would have to start from an address nettrace cannot place.
+  destination is outside the known networks and the reverse trace would have to start from an address Norn cannot place.
 - **Exit codes:** forward BLOCKED stays 3. Forward REACHABLE + return BLOCKED by a stateless hop is 3 ("return path
   blocked"): the request arrives and the reply is dropped, which is a failed connection. Return INCOMPLETE, or an UNKNOWN
   symmetry, is 4. ASYMMETRIC is 0 with a warning: the traffic is delivered, but a stateful firewall that sees one direction
   drops it in real life, so the warning names the device.
 - **A stateful deny on the return flow is not a block.** PAN-OS, Prisma Access and security groups let the reply of an
-  established session through whatever their rules say. nettrace matches policy for a new session and does not read session
+  established session through whatever their rules say. Norn matches policy for a new session and does not read session
   tables, so a deny there is reported as INCOMPLETE (symmetry UNKNOWN, exit 4) with the reason spelled out. Only stateless
   hops (NACLs, route lookups, Cisco ACLs) produce a return BLOCKED.
 - **NACLs and Cisco ACLs are stateless, so they are not part of the comparison.** A packet is judged on its own at each
@@ -249,14 +269,14 @@ expected-reachability matrix was traced and compared; after these fixes all 23 t
   outbound deny to the branch prefix drops the reply (blocked).
 
 ## D15. Unmodelled Cisco features are UNKNOWN, not PASS (2026-11-10)
-- **Why:** a router hop that printed PASS while NAT, a zone firewall or IPv6 was in play claimed more than nettrace
+- **Why:** a router hop that printed PASS while NAT, a zone firewall or IPv6 was in play claimed more than Norn
   checked (G11, G20). Never-guess (AGENTS.md rule 3) says to report what is not evaluated.
 - **NAT, zone-based firewall, `ip inspect` on the ingress or egress interface: UNKNOWN, not WARN.** WARN means
   "forwards, but look at this"; here the verdict itself can be wrong. NAT rewrites the addresses the ACLs and
-  routes were evaluated against, and a zone policy or inspection rule can drop a flow nettrace passed. UNKNOWN also
+  routes were evaluated against, and a zone policy or inspection rule can drop a flow Norn passed. UNKNOWN also
   makes the engine downgrade REACHABLE/EXITED to INCOMPLETE, which is the honest result. A feature on an interface
   that is neither ingress nor egress cannot touch the flow and is ignored. A hard ACL deny still ends BLOCKED (the
-  deny is a fact about the packet as nettrace saw it; with NAT it may have been evaluated against pre-NAT addresses,
+  deny is a fact about the packet as Norn saw it; with NAT it may have been evaluated against pre-NAT addresses,
   see "left open" below).
 - **Detection uses three new read-only commands**, added to the exact allowlist (`readonly.py`) with tests and
   answered by `sim_cisco.py`: `show ip nat statistics` (interface roles only; never `show ip nat translations`, which
@@ -276,16 +296,16 @@ expected-reachability matrix was traced and compared; after these fixes all 23 t
 ## D14. Web UI login: one-time code, then an HttpOnly session cookie (2026-11-09)
 - **Why:** pasting a token (or opening a `#token=` URL by hand) made `serve` awkward, so `--open` was off by default.
   Now `serve` opens the browser by default at `http://127.0.0.1:PORT/?c=<code>`; `--no-open` only prints it.
-- **Two secrets.** The long-lived session secret never leaves the server, the cookie and the `X-Nettrace-Token`
+- **Two secrets.** The long-lived session secret never leaves the server, the cookie and the `X-Norn-Token`
   header (kept for tests and scripts). The login code is a separate random value: single use, 60 s, compared in
   constant time, memory only. It does appear in argv (`ps`), which is why it is single-use and short-lived.
   No route mints codes, so an expired code means restarting the command.
-- **Cookie:** `nettrace_session=...; HttpOnly; SameSite=Strict; Path=/`. No Domain or Max-Age (session cookie), no
+- **Cookie:** `norn_session=...; HttpOnly; SameSite=Strict; Path=/`. No Domain or Max-Age (session cookie), no
   Secure (plain http on loopback). The redirect response sends `Referrer-Policy: no-referrer` and `no-store`; the
   query string is never logged.
 - **CSRF reasoning.** A cookie is sent automatically, so three independent layers keep another site from using it:
   `SameSite=Strict` (not sent on cross-site requests), the existing Origin/Host checks, and the required custom
-  header `X-Nettrace-Client: 1`. A cross-site page cannot add a custom header without a CORS preflight, and the
+  header `X-Norn-Client: 1`. A cross-site page cannot add a custom header without a CORS preflight, and the
   server never answers preflights or sends CORS headers. POST bodies stay JSON-only. A cookie request without the
   header is refused (403); a token in the query string is still refused.
 - **Rejected:** `localStorage`/`sessionStorage` (readable by page script), a token in the URL fragment (the old
@@ -296,7 +316,7 @@ expected-reachability matrix was traced and compared; after these fixes all 23 t
   device errors or times out, and `None` only when the device answered "not configured". `_lookup`
   raises `DeviceError` (hop UNKNOWN, trace INCOMPLETE) when nothing was found and any query went
   unanswered. A hit after a failed query still wins.
-- **Prisma:** a deny reached below rules nettrace could not evaluate is UNKNOWN, not BLOCK (an earlier
+- **Prisma:** a deny reached below rules Norn could not evaluate is UNKNOWN, not BLOCK (an earlier
   rule might have allowed it). An app that is not listed in a rule is uncertain when the rule lists an
   application group or filter, or when those objects can't be read. Known assumption kept:
   `application-default` with `--application` is taken to mean the app's standard port.
@@ -311,19 +331,19 @@ expected-reachability matrix was traced and compared; after these fixes all 23 t
   PAN-OS POSTs and SCM GETs retry once, on a timeout only (everything is read-only, so a retry has no
   side effects; the token POST is never retried).
 - **Overlapping IP space:** `find_eni` takes an optional `vpc_id` filter. Several distinct ENIs for one
-  IP raise `AmbiguousEni` listing them (the same ENI seen from two accounts counts once); nettrace does
+  IP raise `AmbiguousEni` listing them (the same ENI seen from two accounts counts once); Norn does
   not pick one.
 - **SSH:** a paramiko `SSHException` from the host-key check becomes a `DeviceError` (not in known_hosts:
   ssh once to verify; changed key: possible spoofing). `ssh_strict: false` is still not advised.
 - **TLS:** `verify_tls: false` under `defaults:` or `panorama:` is refused unless
-  `NETTRACE_ALLOW_INSECURE_TLS=1`; per-device `false` still works (with the warning). A string must be
+  `NORN_ALLOW_INSECURE_TLS=1`; per-device `false` still works (with the warning). A string must be
   an existing CA bundle path at inventory load.
 - **Cisco commands are an allowlist, not a deny list (re-audit R1):** IOS accepts abbreviations (`show run`),
   so `readonly.check_cisco_command` matches only full-word commands (a short fixed set plus IP / `safe_token`
   arguments) and the web console uses the same guard. The demo simulator expands abbreviations like IOS.
-- **The AWS session policy fails closed (R6):** it ships as package data (`nettrace/data/`, equal to `iam/`;
+- **The AWS session policy fails closed (R6):** it ships as package data (`norn/data/`, equal to `iam/`;
   a test checks it) and AssumeRole is refused if it cannot be loaded or exceeds 2048 characters, unless
-  `NETTRACE_ALLOW_NO_SESSION_POLICY=1`.
+  `NORN_ALLOW_NO_SESSION_POLICY=1`.
 
 ## D12. Demo lab simulates transports; web UI is a local stdlib server (2026-11-08, v0.4.0)
 The owner asked for a demo architecture to show the tool off, with a live localhost UI in the
@@ -397,10 +417,10 @@ simulated Panorama whose XML shapes come from PAN docs and pan-os-python. Items 
 
 ## D8. Exit codes encode the verdict
 `trace run` exits 0 for REACHABLE/EXITED, 3 for BLOCKED, 4 for INCOMPLETE, 1 for errors and 2 for
-usage errors. This lets scripts and CI gates use nettrace without parsing output. EXITED counts as
+usage errors. This lets scripts and CI gates use Norn without parsing output. EXITED counts as
 success because "left our network toward the internet / unmanaged hop" isn't a failure of anything
-nettrace checks. Neither counts as success when the path crossed an UNKNOWN hop: the engine then
-reports INCOMPLETE (exit 4), because a component nettrace skipped is not a verified pass.
+Norn checks. Neither counts as success when the path crossed an UNKNOWN hop: the engine then
+reports INCOMPLETE (exit 4), because a component Norn skipped is not a verified pass.
 
 ## D7. Global options can go anywhere (AWS CLI parity)
 The owner asked for AWS-CLI-like syntax. In the AWS CLI, `--output` and `--query` can follow the
@@ -409,7 +429,7 @@ moves `--output/-o`, `--query`, `--inventory/-i`, `--no-color` and `--debug` to 
 `--query` uses JMESPath on the JSON form, as the AWS CLI does.
 
 ## D6. Uncertain is a first-class result
-Firewall and ACL verdicts that depend on things nettrace can't see (App-ID, user groups,
+Firewall and ACL verdicts that depend on things Norn can't see (App-ID, user groups,
 object-groups, FQDN/dynamic objects, URL categories, HIP) are reported as UNKNOWN or WARN with the
 reason. A confident wrong answer in a troubleshooting tool is worse than "can't tell". Don't "simplify"
 this into assume-match or assume-no-match.

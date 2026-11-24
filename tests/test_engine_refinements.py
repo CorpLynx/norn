@@ -5,11 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from nettrace.demo import install
-from nettrace.engine import Clients, Tracer
-from nettrace.errors import CancelToken, Deadline, DeviceError
-from nettrace.models import Flow, Hop, Outcome, Status
-from nettrace.steps import DeviceAt, Egress, StepResult
+from norn.demo import install
+from norn.engine import Clients, Tracer
+from norn.errors import CancelToken, Deadline, DeviceError
+from norn.models import Flow, Hop, Outcome, Status
+from norn.steps import DeviceAt, Egress, StepResult
 
 A, B = "10.1.1.10", "10.2.2.20"
 FLOW = Flow(src=A, dst=B, protocol="tcp", dst_port=443)
@@ -67,7 +67,7 @@ def test_private_or_unparsable_unknown_next_hop_is_incomplete_with_unknown_hop(m
     hop = r.hops[-1]
     assert hop.component == "next-hop" and hop.status == Status.UNKNOWN and hop.node == dev
     assert "not in the inventory" in hop.summary and "cannot be verified" in hop.summary
-    assert "nettrace inventory discover" in hop.summary
+    assert "norn inventory discover" in hop.summary
 
 
 def test_next_hop_inside_an_inventory_network_is_unknown_even_if_global(monkeypatch):
@@ -210,7 +210,7 @@ def test_max_hops_step_cap_still_guards_loops():
 
 # ---- 6. timing and events ---------------------------------------------------------------------------------
 def test_elapsed_ms_absent_when_none_present_when_set():
-    from nettrace.models import TraceResult
+    from norn.models import TraceResult
 
     h1, h2 = info("a"), info("b")
     h2.elapsed_ms = 12

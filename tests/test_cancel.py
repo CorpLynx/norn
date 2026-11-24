@@ -11,15 +11,15 @@ from importlib import resources
 import pytest
 from click.testing import CliRunner
 
-from nettrace import cli
-from nettrace.demo import install
-from nettrace.drivers.cisco_iosxe import CiscoClient
-from nettrace.engine import Tracer
-from nettrace.errors import CancelToken, Deadline
-from nettrace.models import Flow, Outcome, Status
-from nettrace.web import server
+from norn import cli
+from norn.demo import install
+from norn.drivers.cisco_iosxe import CiscoClient
+from norn.engine import Tracer
+from norn.errors import CancelToken, Deadline
+from norn.models import Flow, Outcome, Status
+from norn.web import server
 
-APP_HTML = resources.files("nettrace.web").joinpath("static/app.html").read_text(encoding="utf-8")
+APP_HTML = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
 FLOW = Flow(src="10.1.10.25", dst="10.20.1.50", protocol="tcp", dst_port=443)
 RUN_ID = "run-cancel-0001"
 
@@ -30,7 +30,7 @@ def test_deadline_check_honours_the_cancel_token():
     d = Deadline(60, token)
     d.check()
     token.cancel()
-    from nettrace.errors import Cancelled
+    from norn.errors import Cancelled
 
     with pytest.raises(Cancelled, match="cancelled by user"):
         d.check()
@@ -113,7 +113,7 @@ def live():
 def _post(port, path, body, token=None, headers=None):
     h = {"Content-Type": "application/json", **(headers or {})}
     if token:
-        h["X-Nettrace-Token"] = token
+        h["X-Norn-Token"] = token
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
     c.request("POST", path, json.dumps(body), h)
     r = c.getresponse()
@@ -161,7 +161,7 @@ def test_cancel_requires_json(live):
     app, port = live
     c = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     c.request("POST", "/api/trace/cancel", '{"id": "abcdefgh"}',
-              {"Content-Type": "text/plain", "X-Nettrace-Token": app.token})
+              {"Content-Type": "text/plain", "X-Norn-Token": app.token})
     assert c.getresponse().status == 415
 
 
@@ -247,8 +247,8 @@ def test_server_trace_that_is_cancelled_before_it_starts_builds_a_valid_entry():
         token = CancelToken()
         token.cancel()
         r = Tracer(install(), cancel=token).trace(FLOW)
-        from nettrace.viz import build_map, render_svg
-        from nettrace.web.topology import overlay
+        from norn.viz import build_map, render_svg
+        from norn.web.topology import overlay
 
         trace = r.to_dict()
         overlay(app.topology, trace)

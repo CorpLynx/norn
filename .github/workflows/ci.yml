@@ -85,7 +85,7 @@ jobs:
           import glob, zipfile
           whl = glob.glob("dist/*.whl")[0]
           names = zipfile.ZipFile(whl).namelist()
-          need = ["nettrace/data/nettrace-readonly-policy.json", "nettrace/web/static/app.html"]
+          need = ["norn/data/norn-readonly-policy.json", "norn/web/static/app.html"]
           missing = [n for n in need if n not in names]
           assert not missing, f"missing from wheel: {missing}"
           print("wheel ok:", whl)
@@ -95,6 +95,6 @@ jobs:
           python -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install dist/*.whl
           cd "$RUNNER_TEMP"
-          "$RUNNER_TEMP/venv/bin/nettrace" --help
-          "$RUNNER_TEMP/venv/bin/nettrace" demo scenarios
-          "$RUNNER_TEMP/venv/bin/python" -c "import json; from importlib.resources import files; p = json.loads(files('nettrace.data').joinpath('nettrace-readonly-policy.json').read_text()); assert p['Statement']; print('session policy loads from the wheel')"
+          "$RUNNER_TEMP/venv/bin/norn" --help
+          "$RUNNER_TEMP/venv/bin/norn" demo scenarios
+          "$RUNNER_TEMP/venv/bin/python" -c "import json; from importlib.resources import files; p = json.loads(files('norn.data').joinpath('norn-readonly-policy.json').read_text()); assert p['Statement']; print('session policy loads from the wheel')"
