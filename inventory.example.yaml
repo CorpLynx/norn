@@ -139,7 +139,7 @@ links:
     b: {external: "Internet (ISP-A)"}
 
 # Learned links (docs/discovery-spec.md, D18). Optional; without this section nothing changes.
-# The crawler (`norn topology crawl`) is not built yet: only the section is parsed today.
+# Fill the store with `norn topology crawl`; see what it learned with `norn topology show` / `diff`.
 # topology:
 #   use_learned: true          # traces may use learned links; `trace run --no-learned` opts out
 #   ttl_fresh: 3600            # seconds: a learned link younger than this is used without comment

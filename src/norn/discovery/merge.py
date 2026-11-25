@@ -124,5 +124,6 @@ def merge(found: JoinResult, inv: Inventory, previous: StoreState, run: RunRecor
         runs=(previous.runs + [run])[-KEEP_RUNS:],
         links=sorted(decl.values(), key=lambda lk: lk.name) + sorted(out.values(), key=lambda lk: lk.id),
         candidates=sorted(candidates, key=lambda c: (c.seen_by, c.address)),
+        auth_failed=dict(previous.auth_failed),
     )
     return state, report

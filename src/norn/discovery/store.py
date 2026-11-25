@@ -46,11 +46,15 @@ class StoreState:
     runs: list[RunRecord] = field(default_factory=list)
     links: list[Link] = field(default_factory=list)
     candidates: list[Candidate] = field(default_factory=list)
+    # device -> wall-clock time of its last SSH authentication failure. Persisted so a second crawl process honours
+    # the cooldown too (the in-process one in CiscoClient uses a monotonic clock that cannot be saved).
+    auth_failed: dict[str, float] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {"schema": SCHEMA, "runs": [r.to_dict() for r in self.runs[-KEEP_RUNS:]],
                 "links": [link_to_dict(lk) for lk in self.links],
-                "candidates": [c.to_dict() for c in self.candidates]}
+                "candidates": [c.to_dict() for c in self.candidates],
+                "auth_failed": dict(sorted(self.auth_failed.items()))}
 
 
 class StoreError(ValueError):
@@ -88,7 +92,7 @@ def _candidate_from_dict(raw: Any, inv: Inventory) -> Candidate:
 
 def parse_state(raw: Any, inv: Inventory) -> StoreState:
     """Validate a decoded store document against the inventory. Raises StoreError/ValueError on any problem."""
-    raw = _keys(raw, {"schema", "runs", "links", "candidates"}, "store")
+    raw = _keys(raw, {"schema", "runs", "links", "candidates", "auth_failed"}, "store")
     if raw.get("schema") != SCHEMA or isinstance(raw.get("schema"), bool):
         raise StoreError(f"schema must be {SCHEMA}")
     runs, links, cands = raw.get("runs") or [], raw.get("links") or [], raw.get("candidates") or []
@@ -102,6 +106,13 @@ def parse_state(raw: Any, inv: Inventory) -> StoreState:
     ids = [lk.id for lk in state.links if lk.origin != "declared"]
     if len(ids) != len(set(ids)):
         raise StoreError("duplicate link id")
+    auth = raw.get("auth_failed") or {}
+    if not isinstance(auth, dict) or len(auth) > 10000:
+        raise StoreError("auth_failed must be an object")
+    for dev, ts in auth.items():
+        if dev not in inv.devices:
+            raise StoreError(f"auth_failed device {dev!r} is not in the inventory")
+        state.auth_failed[dev] = _time(ts, "auth_failed") or 0.0
     return state
 
 

@@ -18,11 +18,13 @@ from typing import Any
 import requests
 
 from norn import audit
-from norn.errors import CredentialError, Deadline, DeviceError
+from norn.discovery.observe.scm import keep_scm_fields
+from norn.discovery.view import Unusable, declared_only, link_hop, unusable_hop
+from norn.errors import CredentialError, Deadline, DeviceError, ReadOnlyViolation
 from norn.inventory import Inventory
 from norn.models import Evidence, Flow, Hop, Outcome, Status
 from norn.netutil import ip_in_range, longest_match, port_in_spec, protocol_number
-from norn.readonly import check_http_method
+from norn.readonly import check_http_method, check_scm_endpoint
 from norn.steps import AwsAt, DeviceAt, PrismaAt, StepResult, ipv6_unknown
 
 DEFAULT_API_URL = "https://api.strata.paloaltonetworks.com"
@@ -85,6 +87,11 @@ class ScmClient:
 
     def _get_page(self, endpoint: str, q: dict[str, Any]) -> dict[str, Any]:
         check_http_method("GET")
+        try:
+            check_scm_endpoint(endpoint)
+        except ReadOnlyViolation as exc:
+            audit.refused(exc, "scm", "strata-cloud-manager", f"GET {endpoint}")
+            raise
         if self.deadline:
             self.deadline.check()
         try:
@@ -93,6 +100,8 @@ class ScmClient:
             audit.log("scm", "strata-cloud-manager", f"GET {endpoint} {q}", "error")
             raise
         audit.log("scm", "strata-cloud-manager", f"GET {endpoint} {q}", "ok")
+        if isinstance(data, dict) and isinstance(data.get("data"), list):  # IKE gateways carry pre-shared keys
+            data = {**data, "data": keep_scm_fields(endpoint, data["data"])}
         return data
 
     def _fetch(self, endpoint: str, q: dict[str, Any]) -> dict[str, Any]:
@@ -311,7 +320,7 @@ def evaluate_rules(rules: list[dict[str, Any]], resolver: Resolver, flow: Flow, 
 
 
 # ---- hop evaluation -----------------------------------------------------------------
-def step(scm: ScmClient, inv: Inventory, at: PrismaAt, flow: Flow) -> StepResult:
+def step(scm: ScmClient, inv: Inventory, at: PrismaAt, flow: Flow, view: Any = None) -> StepResult:
     cfg = inv.prisma
     assert cfg is not None
     v6 = ipv6_unknown(flow, "prisma", "prisma-access", "security policy")
@@ -397,14 +406,21 @@ def step(scm: ScmClient, inv: Inventory, at: PrismaAt, flow: Flow) -> StepResult
     if dst_loc:
         return StepResult([h], flow, outcome=Outcome.REACHABLE, reason=f"delivered to Prisma Access {dst_loc[1]}")
     if sc_match:
-        link = inv.link_from_prisma(sc_match.name)
-        if not link:
+        v = view if view is not None else declared_only(inv)
+        hit = v.from_prisma(sc_match.name)
+        if isinstance(hit, Unusable):  # never guess which device is behind the service connection
+            return StepResult([h, unusable_hop(hit, f"SC {sc_match.name}")], flow, outcome=Outcome.INCOMPLETE,
+                              reason=f"service connection {sc_match.name}: {hit.reason}")
+        if not hit:
             return StepResult([h], flow, outcome=Outcome.EXITED,
                               reason=f"leaves Prisma Access via service connection {sc_match.name} (no link in inventory)")
-        _, there = link
+        there = hit.far_end
+        hops = [h]
+        if view is not None and inv.topology is not None:  # learned-topology tag only with a `topology:` section
+            hops.append(link_hop(hit, hit.link.name, f"Prisma Access SC {sc_match.name} -> {there.label()}", True))
         if there.device:
-            return StepResult([h], flow, next=DeviceAt(device=there.device, arrival_interface=there.interface))
+            return StepResult(hops, flow, next=DeviceAt(device=there.device, arrival_interface=there.interface))
         if there.aws_tgw_attachment:
-            return StepResult([h], flow, next=AwsAt(kind="tgw_attachment", resource_id=there.aws_tgw_attachment,
+            return StepResult(hops, flow, next=AwsAt(kind="tgw_attachment", resource_id=there.aws_tgw_attachment,
                                                      account=there.aws_account, region=there.aws_region))
     return StepResult([h], flow, outcome=Outcome.EXITED, reason="egresses Prisma Access to the internet")

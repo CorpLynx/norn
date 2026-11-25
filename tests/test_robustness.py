@@ -294,7 +294,7 @@ def test_scm_get_retries_a_timeout_once(monkeypatch):
 
     monkeypatch.setattr(prisma.requests, "get", always_slow)
     with pytest.raises(DeviceError):
-        scm.get_all("/config/security/v1/other", {"folder": "f"})
+        scm.get_all("/config/security/v1/security-rules", {"folder": "g"})  # new cache key, allowlisted path
     assert len(seen) == 2
 
 

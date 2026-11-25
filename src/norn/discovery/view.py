@@ -12,7 +12,7 @@ Not wired into the engine yet (M3). Pure: the clock is an argument.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Union
+from typing import Any, Union
 
 from norn.discovery.links import end_key, node_of
 from norn.discovery.policy import TopologyPolicy
@@ -155,3 +155,55 @@ class TopologyView:
         if age > self.policy.ttl_max:
             return f"learned link {lk.name} is expired (last confirmed {_age(age)} ago); run `norn topology crawl`"
         return None
+
+
+# ---- hops (shared by the engine, AwsWalker and prisma.step) -----------------------------------------------------
+
+def declared_only(inv: Inventory) -> TopologyView:
+    """The view a driver uses when the engine passes none: declared links only, exactly the old behaviour."""
+    return TopologyView(inv, None, 0.0, use_learned=False)
+
+
+def found_status_and_details(hit: Found, tagged: bool) -> tuple[Any, list[str]]:
+    """(Status, detail lines) for a link hop. Without a `topology:` section (tagged=False) a link hop is INFO and has no
+    detail lines, as before. With it: WARN for a stale learned link, a down tunnel, a declared link a crawl disagreed
+    with, or several tunnels to one device (ingress interface not known)."""
+    from norn.models import Status
+
+    if not tagged:
+        return Status.INFO, []
+    details = []
+    if hit.freshness == "stale":
+        details.append(f"learned link last confirmed {_age(hit.age_s or 0)} ago; run `norn topology crawl`")
+    if hit.oper == "down":
+        details.append("the last crawl saw this tunnel down")
+    if hit.conflicts:
+        details.append("a crawl disagrees with this declared link: " + ", ".join(hit.conflicts)
+                       + " (`norn topology diff`)")
+    if hit.note:
+        details.append(hit.note)
+    if hit.sources:
+        details.append("sources: " + ", ".join(hit.sources))
+    warn = hit.freshness == "stale" or hit.oper == "down" or bool(hit.conflicts) or bool(hit.note)
+    return (Status.WARN if warn else Status.INFO), details
+
+
+def link_hop(hit: Found, node: str, summary: str, tagged: bool, **kw: Any) -> Any:
+    from norn.models import Hop
+
+    status, details = found_status_and_details(hit, tagged)
+    hop = Hop(domain="engine", node=node, component="link", status=status,
+              summary=f"{summary} {hit.tag()}" if tagged else summary, details=details, **kw)
+    if tagged:
+        hop.link = hit.link_field()
+    return hop
+
+
+def unusable_hop(miss: Unusable, node: str, **kw: Any) -> Any:
+    """Never guess: a link norn only half knows ends the trace INCOMPLETE with this UNKNOWN hop."""
+    from norn.models import Hop, Status
+
+    details = [f"candidate: {lk.name} [{lk.origin}]" for lk in miss.candidates[:10]]
+    details.append("declare the link under `links:` in the inventory, or re-run `norn topology crawl`")
+    return Hop(domain="engine", node=node, component="link", status=Status.UNKNOWN, summary=miss.reason,
+               details=details, **kw)

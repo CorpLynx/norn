@@ -21,6 +21,8 @@ from norn.errors import CredentialError, Deadline, NornError, ReadOnlyViolation
 from norn.inventory import AwsAccount, Inventory
 from norn.models import Evidence, Flow, Hop, Outcome, Status
 from norn.netutil import DEFAULT_EPHEMERAL_PORT, protocol_number
+from norn.discovery.observe.aws import keep_fields
+from norn.discovery.view import Unusable, declared_only, found_status_and_details
 from norn.readonly import check_aws_operation, install_aws_guard
 from norn.steps import AwsAt, DeviceAt, PrismaAt, StepResult, ipv6_unknown
 
@@ -163,6 +165,8 @@ class AwsEnv:
                 result = self._backend.call(account_id, region, op, dict(params))
             else:
                 result = self._boto_call(account_id, region, op, service, params)
+            # Secret-bearing answers (VPN pre-shared keys) are cut to a keep-list before the cache, evidence or audit.
+            result = keep_fields(service, api_name, result)
         except ReadOnlyViolation as exc:
             audit.refused(exc, "aws", account_id, f"{service}.{op}")
             raise
@@ -467,11 +471,13 @@ class AwsWalker:
     # Components that live at region level, outside any VPC (for map grouping).
     REGIONAL = {"tgw", "tgw-route-table", "exit"}
 
-    def __init__(self, env: AwsEnv, inv: Inventory, check_return: bool = True,
+    def __init__(self, env: AwsEnv, inv: Inventory, check_return: bool = True, view: Any = None,
                  stateful_replies: dict[str, int] | None = None):
         self.env, self.inv, self.check_return = env, inv, check_return
         # Return trace only: ENI -> forward hop whose security-group PASS makes this reply allowed (symmetry.py).
         self.stateful_replies = stateful_replies or {}
+        self.view = view if view is not None else declared_only(inv)
+        self.tagged = view is not None and inv.topology is not None
         self._mark = 0
         self._region: str | None = None  # where the walk currently is; used for hop locations
         self._vpc: str | None = None
@@ -1344,13 +1350,23 @@ class AwsWalker:
         return self._deliver_local(acct, region, vpcs[0], None, flow, hops, warnings)
 
     def _leave_via(self, resource_id: str, acct: str, region: str, flow: Flow, hops: list[Hop], label: str) -> StepResult:
-        link = self.inv.link_from_aws(resource_id)
-        if not link:
+        hit = self.view.from_aws(resource_id)
+        if isinstance(hit, Unusable):  # never guess which device is behind it
+            hops.append(self._hop(acct, "exit", resource_id, Status.UNKNOWN, f"leaves AWS via {label}: {hit.reason}",
+                                  details=[f"candidate: {lk.name} [{lk.origin}]" for lk in hit.candidates[:10]]))
+            return StepResult(hops, flow, outcome=Outcome.INCOMPLETE, reason=f"leaves AWS via {label}: {hit.reason}")
+        if not hit:
             hops.append(self._hop(acct, "exit", resource_id, Status.INFO, f"leaves AWS via {label}"))
             return StepResult(hops, flow, outcome=Outcome.EXITED,
                               reason=f"leaves AWS via {label}; add a link in the inventory to follow it")
-        lk, there = link
-        hops.append(self._hop(acct, "exit", resource_id, Status.INFO, f"leaves AWS via {label} -> {there.label()} (link {lk.name})"))
+        lk, there = hit.link, hit.far_end
+        status, details = found_status_and_details(hit, self.tagged)
+        summary = f"leaves AWS via {label} -> {there.label()} (link {lk.name})"
+        h = self._hop(acct, "exit", resource_id, status, f"{summary} {hit.tag()}" if self.tagged else summary,
+                      details=details)
+        if self.tagged:
+            h.link = hit.link_field()
+        hops.append(h)
         if there.device:
             return StepResult(hops, flow, next=DeviceAt(device=there.device, arrival_interface=there.interface,
                                                         arrival_ip=there.next_hop))

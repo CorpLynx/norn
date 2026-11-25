@@ -11,8 +11,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 from norn.discovery.links import end_key, make_id, node_of
-from norn.discovery.model import (AwsVpn, Candidate, Observation, PrismaTunnel, Provenance, TunnelEnd, join_ip,
-                                      normalise_interface)
+from norn.discovery.model import (AwsVpn, Candidate, InterfaceAddr, Observation, PrismaTunnel, Provenance,
+                                      TunnelEnd, join_ip, normalise_interface)
 from norn.inventory import Inventory, Link, LinkEnd
 
 
@@ -30,12 +30,19 @@ def _oper(*states: str) -> str:
     return "unknown"
 
 
-def _owner(inv: Inventory, ip: str | None) -> str | None:
-    """The one inventory device owning `ip` (static address or unambiguous discovery cache entry)."""
+def _owner(inv: Inventory, ip: str | None, crawled: dict[str, set[str]] | None = None) -> str | None:
+    """The one device owning `ip`: the inventory (static address or unambiguous discovery cache entry) first, else the
+    one device that reported it on its own interface this crawl. An address the inventory marks ambiguous, or that
+    two devices reported, has no owner."""
     if not ip:
         return None
     hit = inv.device_by_address(ip)
-    return hit[0].name if hit else None
+    if hit:
+        return hit[0].name
+    if ip in inv.ambiguous:
+        return None
+    devs = (crawled or {}).get(ip, set())
+    return next(iter(devs)) if len(devs) == 1 else None
 
 
 class _Builder:
@@ -68,6 +75,10 @@ def join(observations: Iterable[Observation], inv: Inventory) -> JoinResult:
     tunnels = [o for o in obs if isinstance(o, TunnelEnd) and o.device in inv.devices]
     vpns = [o for o in obs if isinstance(o, AwsVpn)]
     prisma = [o for o in obs if isinstance(o, PrismaTunnel) and o.kind == "service_connection"]
+    crawled: dict[str, set[str]] = defaultdict(set)
+    for o in obs:
+        if isinstance(o, InterfaceAddr) and o.device in inv.devices and (k := join_ip(o.ip)):
+            crawled[k].add(o.device)
     b = _Builder(inv)
     candidates: dict[tuple[str, str], Candidate] = {}
     used: set[int] = set()  # tunnels (by index) that took part in some link
@@ -103,7 +114,7 @@ def join(observations: Iterable[Observation], inv: Inventory) -> JoinResult:
         if not peer:
             continue
         far = LinkEnd(prisma_service_connection=p.name)
-        owner = _owner(inv, peer)
+        owner = _owner(inv, peer, crawled)
         matched = by_local.get(peer, [])
         for i, t in matched:
             used.add(i)
@@ -134,7 +145,7 @@ def join(observations: Iterable[Observation], inv: Inventory) -> JoinResult:
             b.add(kind, "learned", _device_end(inv, t), _device_end(inv, m), _oper(t.oper, m.oper), (t.prov, m.prov))
         if mates:
             continue
-        owner = _owner(inv, pe)
+        owner = _owner(inv, pe, crawled)
         if owner and owner != t.device:
             used.add(i)
             kind = t.kind if t.kind in ("ipsec", "gre") else "unknown"

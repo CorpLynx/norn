@@ -61,6 +61,25 @@ def check_cisco_command(command: str) -> str:
     return command
 
 
+# Topology crawler (docs/discovery-spec.md 6.1, D18). A SEPARATE list: only DiscoveryCiscoClient checks it, so a trace
+# or console command can never use it. Same matching rules as above (full words, exact, single-spaced).
+_CISCO_DISCOVERY = tuple(re.compile(p) for p in (
+    r"show version",                    # B1
+    r"show vrf",                        # B2
+    r"show ip interface brief",         # B3
+    r"show interfaces Tunnel[0-9]{1,10}",  # B6
+    r"show crypto session",             # B7: peers and status, not keys
+))
+
+
+def check_cisco_discovery_command(command: str) -> str:
+    ok = (isinstance(command, str) and len(command) <= _CISCO_MAX and command.isascii()
+          and any(p.fullmatch(command) for p in _CISCO_DISCOVERY))
+    if not ok:
+        raise ReadOnlyViolation(f"refusing to send Cisco command that is not on the discovery allowlist: {command!r}")
+    return command
+
+
 def safe_token(value: str, what: str = "value") -> str:
     """Validate a token (ACL name, VRF, interface) before putting it in a command."""
     if not re.fullmatch(r"[A-Za-z0-9._:/\-]{1,128}", value or ""):
@@ -120,10 +139,48 @@ def check_panos_request(params: dict[str, str], panorama: bool = False) -> dict[
     return params
 
 
+# Topology crawler (docs/discovery-spec.md 6.2): exact op trees, checked IN ADDITION to check_panos_request. No <test>,
+# no type=config. C11 is for Panorama itself only; the others go to a firewall (direct, or Panorama with target=).
+_PANOS_DISCOVERY_FIREWALL = frozenset({
+    "<show><system><info></info></system></show>",   # C1
+    "<show><interface>all</interface></show>",       # C2
+    "<show><vpn><flow></flow></vpn></show>",          # C4
+})
+_PANOS_DISCOVERY_PANORAMA = frozenset({"<show><devices><all></all></devices></show>"})  # C11
+
+
+def check_panos_discovery_request(params: dict[str, str], panorama: bool) -> dict[str, str]:
+    """`panorama` = the request is for Panorama itself (no target=)."""
+    allowed = _PANOS_DISCOVERY_PANORAMA if panorama else _PANOS_DISCOVERY_FIREWALL
+    if params.get("type") != "op" or params.get("cmd") not in allowed or set(params) - {"type", "cmd", "target", "vsys"}:
+        raise ReadOnlyViolation(f"refusing PAN-OS request that is not on the discovery allowlist: {params.get('cmd')!r}")
+    if panorama and "target" in params:
+        raise ReadOnlyViolation("show devices all is a Panorama request; it takes no target")
+    return params
+
+
 # --- Strata Cloud Manager -----------------------------------------------------
 def check_http_method(method: str) -> None:
     if method.upper() != "GET":
         raise ReadOnlyViolation(f"HTTP {method} is not allowed against Strata Cloud Manager")
+
+
+# Exact GET paths (docs/discovery-spec.md 6.4). D1: what drivers/prisma.py reads for policy evaluation.
+_SCM_ENDPOINTS = frozenset({
+    "/config/security/v1/security-rules",
+    "/config/objects/v1/addresses", "/config/objects/v1/address-groups", "/config/objects/v1/services",
+    "/config/objects/v1/service-groups", "/config/objects/v1/application-groups",
+    "/config/objects/v1/application-filters",
+    # D2 to D5: the topology crawler (IKE gateway answers pass a keep-list that drops the pre-shared key).
+    "/config/deployment/v1/service-connections", "/config/deployment/v1/remote-networks",
+    "/config/network/v1/ike-gateways", "/config/network/v1/ipsec-tunnels",
+})
+
+
+def check_scm_endpoint(path: str) -> str:
+    if path not in _SCM_ENDPOINTS:
+        raise ReadOnlyViolation(f"refusing Strata Cloud Manager GET {path!r} (not on the endpoint allowlist)")
+    return path
 
 
 # --- AWS -----------------------------------------------------------------------
@@ -140,6 +197,9 @@ _AWS_ALLOWED = frozenset(
         "DescribeVpcPeeringConnections", "DescribeVpnGateways",
         "DescribeVpcEndpointServices", "DescribeVpcEndpointServiceConfigurations",  # PrivateLink (D21)
         "DescribeInstances",  # the web map: each instance's Name tag and state only (D22)
+        # Topology crawler A1/A2. DescribeVpnConnections returns pre-shared keys: AwsEnv.call passes every answer
+        # through discovery.observe.aws.keep_fields before the cache, evidence or audit sees it.
+        "DescribeVpnConnections", "DescribeCustomerGateways",
     )]
     # Elastic Load Balancing v2: botocore names this service "elbv2" (service_model.service_name); the IAM prefix
     # is "elasticloadbalancing". The guard uses the first, iam/norn-readonly-policy.json the second (D21).

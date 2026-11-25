@@ -123,6 +123,13 @@ class Firewall:
                 break
         fields = fields_of(key) if key in ("fib-lookup", "security-policy-match", "nat-policy-match") else {}
 
+        if compact.startswith("<show><vpn><flow>"):
+            flows = self.dev.get("vpn_flows", [])
+            return ok(f"<total>{len(flows)}</total><num_ipsec>{len(flows)}</num_ipsec><IPSec>" + "".join(
+                f"<entry><id>{n}</id><name>{_x(name)}</name><gwid>{n}</gwid><inner-if>{intf}</inner-if>"
+                f"<outer-if>ethernet1/4</outer-if><localip>{lo}</localip><peerip>{pe}</peerip><state>{st}</state>"
+                f"<mon>off</mon><owner>1</owner></entry>"
+                for n, (name, intf, lo, pe, st) in enumerate(flows, 1)) + "</IPSec>")
         if key.startswith("show/interface"):
             return ok("<ifnet>" + "".join(
                 f"<entry><name>{n}</name><zone>{z}</zone><fwd>vr:default</fwd><vsys>1</vsys><ip>{i.with_prefixlen}</ip></entry>"

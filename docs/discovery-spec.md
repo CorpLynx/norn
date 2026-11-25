@@ -1,11 +1,8 @@
 # Crawler and auto-discovery spec
 
-Status: DRAFT 2. D18 in `docs/decisions.md` amends D5 and records decisions 1, 4, 5, 6, 8, 9 and 10
-(section 12). Decisions 2, 3 and 7 (guard additions, VPN pre-shared keys, Prisma management) are
-still open, so nothing in section 6 is applied. M0 and M1 are built, plus the pure half of M2 and
-M3: the observers' parsers, the AWS and SCM field keep-lists, the dry-run plan and `TopologyView`
-(section 13). Nothing is wired to a transport, the engine or the CLI yet; that waits for decisions
-2 and 3.
+Status: BUILT (M0 to M4), unverified on real tunnels. D18 in `docs/decisions.md` amends D5 and records
+every decision in section 12 except 7 (Prisma via SCM or Panorama), which is still open. The guards in
+section 6 are applied. The parser formats are synthetic until V20 to V23 are checked.
 
 This spec turns `docs/topology-discovery-design.md` (the design, with the full rationale, command
 tables and threat model) into something that can be built and tested. Where the two disagree, this

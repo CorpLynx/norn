@@ -103,6 +103,9 @@ class Hop:
     # Wall-clock milliseconds of the driver step (or link resolution) that produced this hop; set on the first hop of
     # a step only. Serialised only when set.
     elapsed_ms: int | None = None
+    # Learned-topology facts about a link hop (origin, age_s, oper, sources); only when the inventory has a `topology:`
+    # section (docs/discovery-spec.md 11). Serialised only when set.
+    link: dict[str, Any] | None = None
 
 @dataclass
 class Symmetry:
@@ -142,6 +145,8 @@ class TraceResult:
                 out = {k: convert(v) for k, v in dataclasses.asdict(value).items()}
                 if isinstance(value, Hop) and out.get("elapsed_ms") is None:
                     out.pop("elapsed_ms", None)  # additive field: absent unless timed
+                if isinstance(value, Hop) and out.get("link") is None:
+                    out.pop("link", None)  # additive field: only with a `topology:` section
                 return out
             if isinstance(value, list):
                 return [convert(v) for v in value]

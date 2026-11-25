@@ -29,7 +29,9 @@
         "elasticloadbalancing:DescribeTargetGroups",
         "elasticloadbalancing:DescribeTargetHealth",
         "elasticloadbalancing:DescribeTargetGroupAttributes",
-        "elasticloadbalancing:DescribeLoadBalancerAttributes"
+        "elasticloadbalancing:DescribeLoadBalancerAttributes",
+        "ec2:DescribeVpnConnections",
+        "ec2:DescribeCustomerGateways"
       ],
       "Resource": "*"
     }

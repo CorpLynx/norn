@@ -21,7 +21,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from norn.discovery.model import ManagedFirewall, TunnelEnd, clean_text, is_token, join_ip, normalise_interface
+from norn.discovery.model import (InterfaceAddr, ManagedFirewall, TunnelEnd, clean_text, is_token, join_ip,
+                                      normalise_interface)
 from norn.discovery.observe import DEFAULT_ROW_CAP, ProvFactory, check_rows
 from norn.errors import DeviceError
 
@@ -82,6 +83,25 @@ def managed_firewalls(root: Any, prov: ProvFactory, row_cap: int = DEFAULT_ROW_C
         if peer and not _SERIAL.fullmatch(peer):
             peer = None
         fw = {"serial": serial, "hostname": _text(e, "hostname"), "mgmt_ip": join_ip(_text(e, "ip-address")),
-              "model": _text(e, "model"), "connected": _text(e, "connected").lower() == "yes", "ha_peer_serial": peer}
+              "model": _text(e, "model"), "connected": _text(e, "connected").lower() == "yes", "ha_peer_serial": peer,
+              "ha_state": _text(e, "ha/state").lower() or None}
         out.append(ManagedFirewall(**fw, prov=prov("panorama:show devices all", fw)))  # type: ignore[arg-type]
+    return out
+
+
+def interface_addresses(device: str, root: Any, prov: ProvFactory, row_cap: int = DEFAULT_ROW_CAP) -> list[InterfaceAddr]:
+    """`<show><interface>all</interface></show>` (C2): `result/ifnet/entry` with `name` and `ip` (`a.b.c.d/len`)."""
+    what = "show interface all"
+    result = _result(root, what)
+    ifnet = result.find("ifnet")
+    if ifnet is None:
+        raise DeviceError(f"{what}: no <ifnet>")
+    entries = ifnet.findall("entry")
+    check_rows(len(entries), row_cap, what)
+    out = []
+    for e in entries:
+        intf = normalise_interface(_text(e, "name"), "panos")
+        ip = join_ip(_text(e, "ip").split("/")[0])
+        if ip and is_token(intf):
+            out.append(InterfaceAddr(device, intf, ip, prov("panos:show interface all", {"interface": intf, "ip": ip})))
     return out

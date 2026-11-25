@@ -43,7 +43,10 @@ CISCO: dict[str, dict[str, Any]] = {
             # `show ip inspect interfaces` in sim_cisco. Only the guest VLAN uses one, so the other presets keep
             # their outcome; norn does not evaluate NAT, so a flow from here is UNKNOWN (preset guest-nat).
             {"name": "GigabitEthernet4", "ip": "10.1.40.1/24", "desc": "GUEST vlan 40 (NAT inside)", "nat": "inside"},
-            {"name": "Tunnel200", "ip": "169.254.200.2/30", "desc": "Prisma Access SC-US-East"},
+            {"name": "Tunnel200", "ip": "169.254.200.2/30", "desc": "Prisma Access SC-US-East",
+             # `show interfaces Tunnel200` / `show crypto session` (topology crawler)
+             "tunnel": {"source": "10.255.0.1", "source_if": "Loopback0", "destination": "192.0.2.200",
+                        "transport": "IPSEC/IP", "protection": "prisma-sc", "session": "UP-ACTIVE"}},
             {"name": "Loopback0", "ip": "10.255.0.1/32", "desc": "router-id"},
         ],
         "routes": [  # prefix, next hop, interface, source
@@ -76,6 +79,9 @@ PANOS: dict[str, dict[str, Any]] = {
             ("ethernet1/4", "203.0.113.2/24", "untrust"),
             ("tunnel.1", "169.254.10.2/30", "vpn-aws"),
         ],
+        # `<show><vpn><flow>` (topology crawler): both AWS tunnels terminate on tunnel.1 from ethernet1/4.
+        "vpn_flows": [("aws-dc1-tun1", "tunnel.1", "203.0.113.2", "192.0.2.10", "active"),
+                      ("aws-dc1-tun2", "tunnel.1", "203.0.113.2", "192.0.2.11", "active")],
         "routes": [
             ("0.0.0.0/0", "203.0.113.1", "ethernet1/4"),
             ("10.1.0.0/16", "10.0.0.1", "ethernet1/1"),
@@ -185,12 +191,25 @@ SCM = {
         "application-groups": [],
         "application-filters": [],
     },
+    # Topology crawler (deployment/network config). The IKE gateways carry a sentinel pre-shared key: the SCM
+    # keep-list must drop it before anything is cached, logged or shown.
+    "service_connections": [{"name": "SC-US-East", "ipsec_tunnel": "tun-sc-us-east", "region": "us-east-1"}],
+    "remote_networks": [{"name": "branch-12", "ipsec_tunnel": "tun-branch-12", "region": "us-east-1"}],
+    "ipsec_tunnels": [{"name": "tun-sc-us-east", "auto_key": {"ike_gateway": [{"name": "ike-sc-us-east"}],
+                                                             "ipsec_crypto_profile": "default"}},
+                      {"name": "tun-branch-12", "auto_key": {"ike_gateway": [{"name": "ike-branch-12"}]}}],
+    "ike_gateways": [{"name": "ike-sc-us-east", "peer_address": {"ip": "10.255.0.1"},
+                      "authentication": {"pre_shared_key": {"key": "DEMO-PSK-SENTINEL-scm"}}},
+                     {"name": "ike-branch-12", "peer_address": {"dynamic": {}},
+                      "authentication": {"pre_shared_key": {"key": "DEMO-PSK-SENTINEL-scm"}}}],
 }
 
 # ==== AWS ================================================================================
 TGW = rid("tgw", "tgw")
 TGW_RT_SPOKES, TGW_RT_INSPECTION = rid("tgw-rtb", "spokes"), rid("tgw-rtb", "inspection")
 ATT_VPN, ATT_INSP = rid("tgw-attach", "vpn-dc1"), rid("tgw-attach", "inspection")
+VPN_DC1, CGW_DC1 = rid("vpn", "dc1"), rid("cgw", "dc1")
+VPN_DC1_OUTSIDE = ("192.0.2.10", "192.0.2.11")  # AWS side of the two tunnels (documentation range)
 ATT_PROD, ATT_SHARED = rid("tgw-attach", "prod"), rid("tgw-attach", "shared")
 VPC_INSP, VPC_PROD, VPC_SHARED = rid("vpc", "inspection"), rid("vpc", "prod"), rid("vpc", "shared")
 IGW_INSP = rid("igw", "inspection")
@@ -447,6 +466,19 @@ def _aws_model() -> dict[str, Any]:
         "tgw_attachments": tgw_attachments, "vpc_attachments": vpc_attachments, "tgw_routes": tgw_routes,
         "vpc_endpoints": vpc_endpoints, "endpoint_services": endpoint_services, "service_configs": service_configs,
         "elb": elb,
+        # Site-to-Site VPN from fw-dc1 (ethernet1/4, 203.0.113.2) to the TGW: two tunnels, as AWS always builds.
+        # The pre-shared keys are sentinels: the AwsEnv keep-list must drop them before cache/evidence/audit.
+        "vpn_connections": [{
+            "VpnConnectionId": VPN_DC1, "CustomerGatewayId": CGW_DC1, "TransitGatewayId": TGW, "OwnerId": ACCT_NET,
+            "State": "available", "Type": "ipsec.1", "Category": "VPN",
+            "CustomerGatewayConfiguration": "<vpn_connection><ipsec_tunnel><ike><pre_shared_key>"
+                                            "DEMO-PSK-SENTINEL-aws</pre_shared_key></ike></ipsec_tunnel></vpn_connection>",
+            "Options": {"TunnelOptions": [{"OutsideIpAddress": ip, "PreSharedKey": "DEMO-PSK-SENTINEL-aws"}
+                                          for ip in VPN_DC1_OUTSIDE]},
+            "VgwTelemetry": [{"OutsideIpAddress": ip, "Status": "UP", "StatusMessage": ""} for ip in VPN_DC1_OUTSIDE],
+        }],
+        "customer_gateways": [{"CustomerGatewayId": CGW_DC1, "IpAddress": "203.0.113.2", "State": "available",
+                               "Type": "ipsec.1", "BgpAsn": "65001", "OwnerId": ACCT_NET}],
     }
 
 

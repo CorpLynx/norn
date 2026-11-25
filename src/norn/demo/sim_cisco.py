@@ -83,6 +83,8 @@ class SimConnection:
              lambda: "! simulated sensitive output (never reachable through the norn guard)\n"),
             (r"show vrf", lambda: "  Name      Default RD  Protocols  Interfaces\n"),
             (r"show interfaces? description", lambda: self._descriptions()),
+            (r"show interfaces (Tunnel\d+)", self._tunnel),
+            (r"show crypto session", lambda: self._crypto_sessions()),
         ]
         for pattern, fn in handlers:
             m = re.fullmatch(pattern, cmd)
@@ -209,6 +211,35 @@ class SimConnection:
             ip = i["ip"].split("/")[0]
             lines.append(f"{i['name']:<22} {ip:<15} YES manual up                    up      ")
         return "\n".join(lines) + "\n"
+
+    def _tunnel(self, name: str) -> str:
+        i = self._find_intf(name)
+        if i is None:
+            return INVALID
+        t = i.get("tunnel") or {}
+        lines = [f"{i['name']} is up, line protocol is up", "  Hardware is Tunnel",
+                 f"  Description: {i.get('desc', '')}", f"  Internet address is {i['ip']}",
+                 "  MTU 9976 bytes, BW 100 Kbit/sec, DLY 50000 usec,"]
+        if t:
+            lines += [f"  Tunnel source {t['source']} ({t['source_if']}), destination {t['destination']}",
+                      f"  Tunnel protocol/transport {t['transport']}"]
+            if t.get("protection"):
+                lines.append(f'  Tunnel protection via IPSec (profile "{t["protection"]}")')
+        else:
+            lines += ["  Tunnel source UNKNOWN, destination UNKNOWN", "  Tunnel protocol/transport GRE/IP"]
+        return "\n".join(lines) + "\n"
+
+    def _crypto_sessions(self) -> str:
+        blocks = []
+        for i in self.dev["interfaces"]:
+            t = i.get("tunnel") or {}
+            if t.get("session"):
+                blocks.append(f"Interface: {i['name']}\nProfile: {t.get('protection', 'default')}\n"
+                              f"Session status: {t['session']}\nPeer: {t['destination']} port 500\n"
+                              f"  Session ID: 1\n  IKEv2 SA: local {t['source']}/500 remote {t['destination']}/500 Active\n"
+                              "  IPSEC FLOW: permit ip 0.0.0.0/0.0.0.0 0.0.0.0/0.0.0.0\n"
+                              "        Active SAs: 2, origin: crypto map\n")
+        return ("Crypto session current status\n\n" + "\n".join(blocks)) if blocks else ""
 
     def _find_intf(self, name: str) -> dict[str, Any] | None:
         aliases = {"gi": "GigabitEthernet", "tu": "Tunnel", "lo": "Loopback"}

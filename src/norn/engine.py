@@ -7,6 +7,8 @@ import time
 from typing import Any, Callable
 
 from norn import audit, symmetry
+from norn.discovery.store import TopologyStore
+from norn.discovery.view import TopologyView, Unusable, link_hop, unusable_hop
 from norn.drivers import cisco_iosxe, panos, prisma
 from norn.errors import CancelToken, Cancelled, Deadline, NornError, ReadOnlyViolation
 from norn.inventory import Device, Inventory, LinkEnd
@@ -28,6 +30,15 @@ def _audit_kind(pos: Position, inv: Inventory) -> str:
     if isinstance(pos, DeviceAt) and pos.device in inv.devices:
         return "ssh" if inv.devices[pos.device].platform == "cisco_iosxe" else "panos"
     return "scm" if isinstance(pos, PrismaAt) else "aws"
+
+
+def _topology_view(inv: Inventory, use_learned: bool | None) -> TopologyView:
+    """Declared links, plus learned ones from topology.json when the inventory has a `topology:` section that allows
+    them and the caller did not pass use_learned=False (`trace run --no-learned`). No section: the store is never read."""
+    policy = inv.topology
+    wanted = policy is not None and policy.use_learned and use_learned is not False
+    state = TopologyStore(inv).load() if wanted else None
+    return TopologyView(inv, state, time.time(), use_learned=wanted)
 
 
 class Clients:
@@ -102,7 +113,8 @@ class Clients:
 class Tracer:
     def __init__(self, inv: Inventory, *, max_hops: int = DEFAULT_MAX_HOPS, check_return: bool = True,
                  progress: Callable[[str], None] | None = None, timeout: float | None = None,
-                 cancel: CancelToken | None = None, on_event: Callable[[dict], None] | None = None):
+                 cancel: CancelToken | None = None, on_event: Callable[[dict], None] | None = None,
+                 use_learned: bool | None = None):
         self.inv = inv
         self.timeout = timeout if timeout is not None else inv.trace_timeout
         self.cancel = cancel if cancel is not None else CancelToken()
@@ -113,6 +125,8 @@ class Tracer:
         self.stateful_replies: dict[str, int] = {}  # return trace only: see symmetry.stateful_reply_enis
         self._progress_cb = progress
         self._on_event = on_event
+        self.view = _topology_view(inv, use_learned)
+        self.tagged = inv.topology is not None  # link hops carry [declared]/[learned ..] and a `link` field
 
     def progress(self, msg: str) -> None:
         """Progress text for the caller. A raising callback never breaks a trace."""
@@ -206,13 +220,13 @@ class Tracer:
             from norn.drivers.aws import AwsWalker
 
             self.progress(f"walking AWS from {pos.kind} {pos.resource_id or pos.ip}")
-            return AwsWalker(self.clients.aws, self.inv, check_return=self.check_return,
+            return AwsWalker(self.clients.aws, self.inv, check_return=self.check_return, view=self.view,
                              stateful_replies=self.stateful_replies).walk(pos, flow)
         if isinstance(pos, PrismaAt):
             if not self.inv.prisma:
                 raise NornError("path enters Prisma Access but prisma_access is not configured in the inventory")
             self.progress("evaluating Prisma Access security rules (Strata Cloud Manager)")
-            res = prisma.step(self.clients.scm, self.inv, pos, flow)
+            res = prisma.step(self.clients.scm, self.inv, pos, flow, view=self.view)
             for h in res.hops:
                 h.location = {"site": PRISMA_SITE, **h.location}
             return res
@@ -244,11 +258,13 @@ class Tracer:
 
     def _resolve_egress(self, eg: Egress, flow: Flow) -> tuple[Position | None, Outcome | None, str, Hop | None]:
         dev = self.inv.device(eg.device)
-        link = self.inv.link_from_device(eg.device, eg.interface, eg.next_hop)
-        if link:
-            lk, there = link
-            hop = Hop(domain="engine", node=lk.name, component="link", status=Status.INFO,
-                      summary=f"{eg.device} {eg.interface} -> {there.label()}")
+        hit = self.view.from_device(eg.device, eg.interface, eg.next_hop)
+        if isinstance(hit, Unusable):  # never guess: a link norn only half knows does not forward the trace
+            return None, Outcome.INCOMPLETE, f"{eg.device} {eg.interface}: {hit.reason}", unusable_hop(
+                hit, eg.device, location=self.device_location(dev))
+        if hit:
+            lk, there = hit.link, hit.far_end
+            hop = link_hop(hit, lk.name, f"{eg.device} {eg.interface} -> {there.label()}", self.tagged)
             if there.external:
                 return None, Outcome.EXITED, f"leaves via {eg.device} {eg.interface} to {there.external}", hop
             return self._from_link_end(there), None, "", hop

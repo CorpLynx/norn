@@ -142,9 +142,14 @@ class CiscoClient:
                     "fingerprint; do not set ssh_strict: false")
         return f"{name}: SSH failed: {exc}"
 
+    def _check_command(self, command: str) -> str:
+        """The allowlist this client may use. Trace and console clients: the trace allowlist only.
+        discovery.clients.DiscoveryCiscoClient overrides this with the (separate) discovery allowlist."""
+        return check_cisco_command(command)
+
     def show(self, command: str) -> str:
         try:
-            check_cisco_command(command)
+            self._check_command(command)
         except ReadOnlyViolation as exc:
             audit.refused(exc, "ssh", self.device.name, command)
             raise

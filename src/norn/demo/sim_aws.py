@@ -126,6 +126,12 @@ class Backend:
             return {"ServiceConfigurations": _apply(cfgs, params, "ServiceId", "ServiceIds")}
         if op in _ELB_OPS:
             return self._elb(account, op, params)
+        if op == "describe_vpn_connections":
+            return {"VpnConnections": _apply(self._owned("vpn_connections", account), params, "VpnConnectionId",
+                                             "VpnConnectionIds")}
+        if op == "describe_customer_gateways":
+            return {"CustomerGateways": _apply(self._owned("customer_gateways", account), params, "CustomerGatewayId",
+                                               "CustomerGatewayIds")}
         if op in _EMPTY:
             ids = next((v for k, v in params.items() if k.endswith("Ids")), None)
             if ids:
@@ -217,6 +223,7 @@ _EMPTY = {
     "describe_vpc_endpoint_services": {"ServiceNames": [], "ServiceDetails": []},
     "describe_load_balancers": {"LoadBalancers": []}, "describe_listeners": {"Listeners": []},
     "describe_target_groups": {"TargetGroups": []},
+    "describe_vpn_connections": {"VpnConnections": []}, "describe_customer_gateways": {"CustomerGateways": []},
 }
 
 

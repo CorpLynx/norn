@@ -156,6 +156,17 @@ class ManagedFirewall:
     connected: bool
     ha_peer_serial: str | None
     prov: Provenance
+    ha_state: str | None = None  # active | passive | active-primary | ... (lower-case), None without HA
+
+
+@dataclass(frozen=True)
+class InterfaceAddr:
+    """An address a device reports on one of its own interfaces. Used only to say which device owns a join key when
+    the inventory does not (two devices reporting one address: neither owns it)."""
+    device: str
+    interface: str
+    ip: str
+    prov: Provenance
 
 
 @dataclass(frozen=True)
@@ -167,7 +178,7 @@ class Unanswered:
     prov: Provenance
 
 
-Observation = Union[TunnelEnd, AwsVpn, PrismaTunnel, ManagedFirewall, Unanswered]
+Observation = Union[TunnelEnd, AwsVpn, PrismaTunnel, ManagedFirewall, InterfaceAddr, Unanswered]
 
 
 @dataclass(frozen=True)

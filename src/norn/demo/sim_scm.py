@@ -19,6 +19,14 @@ def get(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
         if kind not in SCM["objects"]:
             raise DeviceError(f"SCM GET {endpoint}: HTTP 404")
         data = [dict(o, folder="Shared") for o in SCM["objects"][kind]]
+    elif endpoint == "/config/deployment/v1/service-connections":
+        data = [dict(o) for o in SCM["service_connections"]]
+    elif endpoint == "/config/deployment/v1/remote-networks":
+        data = [dict(o) for o in SCM["remote_networks"]] if folder == "Remote Networks" else []
+    elif endpoint in ("/config/network/v1/ipsec-tunnels", "/config/network/v1/ike-gateways"):
+        key = "ipsec_tunnels" if endpoint.endswith("ipsec-tunnels") else "ike_gateways"
+        wanted = "sc-" if folder == "Service Connections" else "branch-" if folder == "Remote Networks" else None
+        data = [dict(o, folder=folder) for o in SCM[key] if wanted and wanted in o["name"]]
     else:
         raise DeviceError(f"SCM GET {endpoint}: HTTP 404")
     return {"data": data[offset:offset + limit], "offset": offset, "limit": limit, "total": len(data)}

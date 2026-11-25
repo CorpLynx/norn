@@ -211,12 +211,18 @@ expected-reachability matrix was traced and compared; after these fixes all 23 t
 - **Accepted defaults (spec section 12):** learned links on once a `topology:` section exists, `--no-learned` to opt out
   (5); a stale link is used with WARN (6); new exit code 5 for `topology diff`, crawl exits 4 when a subject did not
   answer (8); store at `<cache_dir>/topology.json` (9); fresh 1 h, max 24 h, cooldown 15 min, 200 devices, 4 sessions (10).
-- **Still open, and nothing depends on them yet:** decision 2 (each guard addition, B6, B7, C1, C2, C4, C11, A1, A2,
-  D1 to D5), decision 3 (the AWS role can read VPN pre-shared keys; Norn drops them with a field keep-list, IAM cannot)
-  and decision 7 (Prisma via SCM or Panorama). No guard changes until each is approved; M2 waits for them.
-- **Built so far:** M0 and M1 (`src/norn/discovery/`: model, policy, store, join, merge), plus pure parsers for every
-  observer, the AWS and SCM field keep-lists, the dry-run plan and the topology view. They send nothing. Without a
-  `topology:` section no store is read and no trace result changes.
+- **Approved 2026-11-12 (decisions 2 and 3):** every guard addition (B6, B7, C1, C2, C4, C11, A1, A2, D1 to D5), and the AWS
+  role reading VPN pre-shared keys, which Norn cuts with a field keep-list before cache, evidence and audit (IAM cannot).
+  Decision 7 (Prisma via SCM or Panorama) is still open; the SCM observer assumes SCM and is replaced if that changes.
+- **Built:** M0 to M4. `src/norn/discovery/` (model, policy, store, join, merge, view, plan, observe/, clients, crawl),
+  the discovery allowlists in `readonly.py` (a separate Cisco list used only by `DiscoveryCiscoClient`; exact PAN-OS
+  trees; an SCM endpoint allowlist that also covers the trace's own reads), the keep-lists wired into `AwsEnv.call` and
+  `ScmClient`, `norn topology crawl | show | diff | clear`, `trace run --no-learned`, and the engine hook in
+  `_resolve_egress`, `AwsWalker._leave_via` and `prisma.step`. Without a `topology:` section no store is read and no
+  trace result changes. Golden test: with the lab's two learnable links removed, a crawl learns them and every demo
+  preset keeps its outcome; with the links expired, presets that cross them end INCOMPLETE.
+- **First live run (2026-11-15, aws-networking-lab):** all 5 subjects answered, 0 links (the lab has no VPN or tunnel).
+  Every parser format is still unverified (V20 to V23).
 - **SCM keys too.** `ike-gateways` (D4) returns the IKE pre-shared key, so the SCM answer gets a keep-list like AWS.
 - **Two tunnels to one device** (every AWS VPN) give a far end that names the device only; the ingress is then inferred
   (WARN), never picked.

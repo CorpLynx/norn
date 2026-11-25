@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from norn.discovery.model import TunnelEnd, clean_text, is_token, join_ip, normalise_interface
+from norn.discovery.model import InterfaceAddr, TunnelEnd, clean_text, is_token, join_ip, normalise_interface
 from norn.discovery.observe import DEFAULT_ROW_CAP, ProvFactory, check_rows
 from norn.errors import DeviceError
 
@@ -44,6 +44,16 @@ _BRIEF_ROW = re.compile(r"^(?P<intf>\S+)\s+(?P<ip>\S+)\s+(?P<ok>YES|NO)\s+(?P<me
 
 def tunnel_names(text: str, row_cap: int = DEFAULT_ROW_CAP) -> list[str]:
     """Tunnel interfaces from `show ip interface brief`, as `Tunnel<n>`. Raises DeviceError on an unreadable row."""
+    return [name for name, _ip in _brief_rows(text, row_cap) if re.fullmatch(r"Tunnel\d{1,10}", name)]
+
+
+def interface_addresses(device: str, text: str, prov: ProvFactory, row_cap: int = DEFAULT_ROW_CAP) -> list[InterfaceAddr]:
+    """Every interface address in `show ip interface brief` (unassigned ones skipped)."""
+    return [InterfaceAddr(device, name, ip, prov("cisco:show ip interface brief", {"interface": name, "ip": ip}))
+            for name, raw in _brief_rows(text, row_cap) if (ip := join_ip(raw)) and is_token(name)]
+
+
+def _brief_rows(text: str, row_cap: int) -> list[tuple[str, str]]:
     _check_cli(text, "show ip interface brief")
     rows = [ln for ln in text.splitlines() if ln.strip()]
     if rows and rows[0].lower().startswith("interface"):
@@ -54,9 +64,7 @@ def tunnel_names(text: str, row_cap: int = DEFAULT_ROW_CAP) -> list[str]:
         m = _BRIEF_ROW.match(ln.strip())
         if not m:
             raise DeviceError(f"show ip interface brief: unreadable row {clean_text(ln)!r}")
-        name = normalise_interface(m.group("intf"), "cisco_iosxe")
-        if re.fullmatch(r"Tunnel\d{1,10}", name):
-            out.append(name)
+        out.append((normalise_interface(m.group("intf"), "cisco_iosxe"), m.group("ip")))
     return out
 
 

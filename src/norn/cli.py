@@ -167,11 +167,13 @@ def trace() -> None:
               help="Also write a path map: .html (interactive) or .svg (static).")
 @click.option("--open", "open_map", is_flag=True, help="Open the path map in a browser (writes a temp file if no --map).")
 @click.option("--with-evidence", is_flag=True, help="Keep raw device output (hop evidence) in the map. Do not share it.")
+@click.option("--no-learned", is_flag=True,
+              help="Use only the links declared in the inventory; ignore links learned by `norn topology crawl`.")
 @pass_ctx
 def trace_run(ctx: Ctx, source: str, destination: str, port: int | None, protocol: str, source_port: int | None,
               application: str | None, user: str | None, start_at: str | None, max_hops: int,
               timeout: float | None, no_return_check: bool, with_return: bool, verbose: bool, map_file: str | None, open_map: bool,
-              with_evidence: bool) -> None:
+              with_evidence: bool, no_learned: bool) -> None:
     """Trace SOURCE -> DESTINATION across every device and cloud component on the path."""
     from norn.engine import Tracer
 
@@ -179,6 +181,7 @@ def trace_run(ctx: Ctx, source: str, destination: str, port: int | None, protoco
     inv = ctx.inv  # load (and validate) before the spinner starts
     with ctx.status(f"tracing {flow.describe()}") as status:
         tracer = Tracer(inv, max_hops=max_hops, check_return=not no_return_check, timeout=timeout,
+                        use_learned=False if no_learned else None,
                         progress=lambda m: status.update(f"tracing {flow.describe()}: {m}"))
         result = tracer.trace_with_return(flow, start_at=start_at) if with_return else tracer.trace(flow, start_at=start_at)
     if result.cancelled or (result.return_path is not None and result.return_path.cancelled):  # Ctrl-C: the engine stopped at the next safe point and kept the hops found so far
@@ -407,6 +410,133 @@ def inventory_discover(ctx: Ctx, devices: tuple[str, ...]) -> None:
     ctx.err.print(f"saved {len(inv.discovered)} addresses to {path}")
     for ip in sorted(inv.ambiguous):
         ctx.err.print(f"warning: {ip} is claimed by {', '.join(inv.ambiguous_owners(ip))}; kept for neither")
+
+
+# ===== topology (learned links, D18) ===============================================================
+@cli.group()
+def topology() -> None:
+    """Learn tunnel and attachment links from the devices and clouds in the inventory (read-only)."""
+
+
+@topology.command("crawl")
+@click.option("--device", "devices", multiple=True, help="Only these inventory devices (repeatable).")
+@click.option("--scope", type=click.Choice(["control-plane", "devices", "all"]), default="all", show_default=True)
+@click.option("--no-aws", is_flag=True, help="Skip the AWS VPN reads.")
+@click.option("--no-prisma", is_flag=True, help="Skip the Strata Cloud Manager reads.")
+@click.option("--timeout", type=click.FloatRange(10, 7200), default=None, help="Overall crawl budget in seconds.")
+@click.option("--force", is_flag=True, help="Ignore the per-device cooldown.")
+@click.option("--dry-run", is_flag=True, help="Print every request the crawl would send; send nothing, write nothing.")
+@pass_ctx
+def topology_crawl(ctx: Ctx, devices: tuple[str, ...], scope: str, no_aws: bool, no_prisma: bool,
+                   timeout: float | None, force: bool, dry_run: bool) -> None:
+    """Ask the inventory's devices, Panorama, AWS and SCM about tunnels; store the links two sources agree on.
+
+    Exit 0 when every subject answered, 4 when one did not (its links are kept as they were)."""
+    inv = ctx.inv
+    if dry_run:
+        from norn.discovery.plan import plan
+
+        ctx.emit([{"Subject": p.subject, "Guard": p.guard_id, "Request": p.request}
+                  for p in plan(inv, scope=scope, devices=devices, aws=not no_aws, prisma=not no_prisma)])
+        return
+    from norn.discovery.crawl import Crawler
+
+    with ctx.status("crawling"):
+        result = Crawler(inv, scope=scope, devices=devices, aws=not no_aws, prisma=not no_prisma, force=force,
+                         timeout=timeout).run()
+    summary = result.summary()
+    if ctx.output == "table":
+        ctx.emit([{"Item": k, "Value": v if isinstance(v, (int, str)) else (", ".join(map(str, v)) or "-")}
+                  for k, v in summary.items()])
+    else:
+        ctx.emit(summary)
+    for subject, why in sorted(result.run.subjects_failed.items()):
+        ctx.err.print(f"[yellow]not answered:[/] {escape(subject)}: {escape(why)}")
+    if inv.topology is None:
+        ctx.err.print("note: the inventory has no `topology:` section, so traces do not use learned links yet")
+    sys.exit(0 if result.complete else 4)
+
+
+def _topology_state(inv: Any) -> Any:
+    from norn.discovery.store import TopologyStore
+
+    return TopologyStore(inv).load()
+
+
+def _link_row(lk: Any, now: float, ttl_fresh: float) -> dict[str, Any]:
+    age = int(now - lk.last_confirmed) if lk.last_confirmed else None
+    return {"Id": lk.id or "-", "Name": lk.name, "Origin": lk.origin, "Kind": lk.kind, "Oper": lk.oper,
+            "A": lk.a.label(), "B": lk.b.label(), "AgeSeconds": age,
+            "Stale": age is not None and age > ttl_fresh, "Absent": lk.absent_since is not None,
+            "Conflicts": list(lk.conflicts), "Sources": sorted({p.source for p in lk.provenance})}
+
+
+@topology.command("show")
+@click.option("--origin", type=click.Choice(["declared", "learned", "inferred"]))
+@click.option("--stale", is_flag=True, help="Only links older than ttl_fresh.")
+@click.option("--device", help="Only links with an end on this device.")
+@click.option("--as-inventory", is_flag=True, help="Print learned links as `links:` YAML to paste into the inventory.")
+@pass_ctx
+def topology_show(ctx: Ctx, origin: str | None, stale: bool, device: str | None, as_inventory: bool) -> None:
+    """The stored links: crawl confirmations of declared links, learned and inferred links."""
+    import time as _time
+
+    from norn.discovery.links import end_to_dict
+    from norn.discovery.policy import TopologyPolicy
+
+    inv = ctx.inv
+    state = _topology_state(inv)
+    ttl = (inv.topology or TopologyPolicy()).ttl_fresh
+    now = _time.time()
+    links = [lk for lk in state.links if (not origin or lk.origin == origin)
+             and (not device or device in (lk.a.device, lk.b.device))]
+    rows = [r for r in (_link_row(lk, now, ttl) for lk in links) if not stale or r["Stale"]]
+    if as_inventory:
+        learned = [lk for lk in links if lk.origin == "learned" and not lk.conflicts]
+        doc = {"links": [{"name": f"learned-{lk.id}", "a": end_to_dict(lk.a), "b": end_to_dict(lk.b)} for lk in learned]}
+        import yaml
+
+        sys.stdout.write(yaml.safe_dump(doc, sort_keys=False))
+        return
+    ctx.emit(rows)
+    if state.candidates:
+        ctx.err.print(f"{len(state.candidates)} neighbour address(es) seen that are not in the inventory "
+                      "(`-o json` lists them under norn topology diff)")
+
+
+@topology.command("diff")
+@pass_ctx
+def topology_diff(ctx: Ctx) -> None:
+    """Learned vs declared: learned links not declared, declared tunnel links not seen, conflicts.
+
+    Exit 0 when there is nothing to report, 5 when there is."""
+    inv = ctx.inv
+    state = _topology_state(inv)
+    confirmed = {lk.name for lk in state.links if lk.origin == "declared" and lk.last_confirmed}
+    rows = []
+    for lk in state.links:
+        if lk.origin != "declared":
+            rows.append({"Finding": "conflict" if lk.conflicts else f"{lk.origin}, not declared", "Link": lk.name,
+                         "Detail": ", ".join(lk.conflicts) or (lk.id or "")})
+        elif lk.conflicts:
+            rows.append({"Finding": "declared, crawl disagrees", "Link": lk.name, "Detail": ", ".join(lk.conflicts)})
+    for d in inv.links:
+        if d.name not in confirmed and not (d.a.external or d.b.external) and not (d.a.next_hop or d.b.next_hop):
+            rows.append({"Finding": "declared, not observed", "Link": d.name, "Detail": f"{d.a.label()} <-> {d.b.label()}"})
+    for c in state.candidates:
+        rows.append({"Finding": "neighbour not in inventory", "Link": c.address, "Detail": f"{c.seen_by}: {c.note}"})
+    ctx.emit(rows)
+    sys.exit(5 if rows else 0)
+
+
+@topology.command("clear")
+@pass_ctx
+def topology_clear(ctx: Ctx) -> None:
+    """Delete the learned-topology store (topology.json) only. The inventory is never touched."""
+    from norn.discovery.store import TopologyStore
+
+    store = TopologyStore(ctx.inv)
+    ctx.emit({"Store": str(store.path), "Deleted": store.clear()})
 
 
 # ===== cisco ====================================================================================
