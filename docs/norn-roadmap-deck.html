@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Norn roadmap: network team tool to workload self-service</title>
+<style>
+:root{
+  --bg:#f6f7f9;--panel:#ffffff;--ink:#14181f;--muted:#4b5563;--line:#d5dae1;--accent:#2457c5;--accent-ink:#ffffff;
+  --ok:#17693a;--ok-bg:#e3f4ea;--bad:#a42424;--bad-bg:#fbe7e7;--warn:#8a5a00;--warn-bg:#fff2d6;--soft:#eef1f6;
+  --mono:ui-monospace,"SF Mono","Cascadia Mono",Menlo,Consolas,monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{--bg:#0f1319;--panel:#171c24;--ink:#e9edf3;--muted:#a3adbb;--line:#2b3340;--accent:#7aa2ff;--accent-ink:#0b1020;
+    --ok:#6fd49a;--ok-bg:#12281c;--bad:#ff8c8c;--bad-bg:#2f1717;--warn:#f0c068;--warn-bg:#2d2411;--soft:#1d2430}
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:clamp(15px,1.55vw,22px);line-height:1.4}
+.deck{height:100%;position:relative;overflow:hidden}
+section.slide{position:absolute;inset:0;display:none;flex-direction:column;padding:4.5vh 6vw 9vh;gap:2.2vh;overflow:auto}
+section.slide.on{display:flex}
+h1{font-size:2.4em;line-height:1.1;margin:0}
+h2{font-size:1.65em;line-height:1.15;margin:0;font-weight:700}
+h3{font-size:1.05em;margin:0 0 .35em;font-weight:700}
+p{margin:0}
+.kicker{font-family:var(--mono);font-size:.7em;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);font-weight:700}
+.sub{color:var(--muted);font-size:1.05em;max-width:60em}
+.cols{display:grid;gap:1.6vw;grid-template-columns:repeat(auto-fit,minmax(15em,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:1em 1.1em}
+.card.soft{background:var(--soft)}
+ul{margin:.3em 0 0;padding-left:1.15em}
+li{margin:.28em 0}
+code,.mono{font-family:var(--mono);font-size:.9em}
+.row{display:flex;align-items:stretch;gap:.8vw;flex-wrap:wrap}
+.node{background:var(--panel);border:1.5px solid var(--line);border-radius:10px;padding:.7em .9em;flex:1 1 9em;min-width:8em}
+.node b{display:block;margin-bottom:.15em}
+.node small{color:var(--muted);display:block;font-size:.8em}
+.arrow{align-self:center;font-family:var(--mono);color:var(--muted);font-size:1.4em}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:.05em .6em;font-size:.72em;font-family:var(--mono);color:var(--muted);margin-right:.3em}
+.tag.ok{color:var(--ok);border-color:var(--ok);background:var(--ok-bg)}
+.tag.bad{color:var(--bad);border-color:var(--bad);background:var(--bad-bg)}
+.tag.warn{color:var(--warn);border-color:var(--warn);background:var(--warn-bg)}
+table{border-collapse:collapse;width:100%;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;font-size:.86em}
+th,td{text-align:left;padding:.5em .7em;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--soft);font-size:.8em;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+tr:last-child td{border-bottom:0}
+.phase{border-left:6px solid var(--accent)}
+.phase.p1{border-left-color:#2457c5}.phase.p2{border-left-color:#8a5a00}.phase.p3{border-left-color:#17693a}
+.big{font-size:1.25em;font-weight:700}
+.screen{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:1em 1.2em}
+.screen .ans{font-size:1.5em;font-weight:700;margin:.2em 0}
+.screen.ok .ans{color:var(--ok)}.screen.bad .ans{color:var(--bad)}.screen.warn .ans{color:var(--warn)}
+.btn{display:inline-block;border:1px solid var(--accent);color:var(--accent);border-radius:8px;padding:.25em .8em;font-size:.85em;margin-top:.4em}
+.note{color:var(--muted);font-size:.85em}
+.hop{display:flex;gap:.6em;align-items:center;padding:.3em .1em;border-bottom:1px dashed var(--line);font-size:.86em}
+.hop:last-child{border-bottom:0}
+.hop .s{font-family:var(--mono);font-weight:700;min-width:4.5em}
+.pass{color:var(--ok)}.block{color:var(--bad)}
+nav.bar{position:fixed;left:0;right:0;bottom:0;display:flex;align-items:center;gap:1vw;padding:1.2vh 2vw;background:var(--panel);border-top:1px solid var(--line);z-index:5}
+nav.bar button{font:inherit;font-size:.8em;background:var(--soft);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:.3em .9em;cursor:pointer}
+nav.bar button:focus-visible,section:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.prog{flex:1;height:5px;background:var(--soft);border-radius:3px;overflow:hidden}
+.prog i{display:block;height:100%;width:0;background:var(--accent)}
+#count{font-family:var(--mono);font-size:.8em;color:var(--muted);min-width:5em;text-align:right}
+@media (prefers-reduced-motion:no-preference){section.slide.on{animation:in .22s cubic-bezier(.2,.8,.2,1)}.prog i{transition:width .22s}}
+@keyframes in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@media print{
+  html,body{height:auto}.deck{height:auto;overflow:visible}
+  section.slide{display:flex!important;position:relative;inset:auto;page-break-after:always;min-height:100vh;animation:none!important}
+  nav.bar{display:none}
+}
+</style>
+</head>
+<body>
+<div class="deck" id="deck" aria-label="Slide deck">
+
+<!-- 1 -->
+<section class="slide" aria-label="Title">
+  <p class="kicker">Norn roadmap · proposal</p>
+  <h1>One pane for path troubleshooting,<br>then change requests, then result cards,<br>then maybe self-service</h1>
+  <p class="sub">Norn answers one question across Cisco, Palo Alto, Prisma Access and AWS: <b>why can't A reach B on port X, and where exactly does it stop?</b> This deck shows how it grows from a network team pilot to a workload-facing check.</p>
+  <div class="row">
+    <span class="tag">Phase 0 · prove it</span><span class="tag">Phase 1 · network team</span><span class="tag">Phase 2 · change requests</span><span class="tag">Phase 2.5 · result card</span><span class="tag warn">Phase 3 · workloads (conditional)</span>
+  </div>
+  <p class="note">Status: the code has run only against the demo lab and tests. It has not run on real devices, Panorama, Prisma Access or AWS accounts. Every phase is gated on that changing.</p>
+</section>
+
+<!-- 2 -->
+<section class="slide" aria-label="The problem">
+  <p class="kicker">The problem</p>
+  <h2>A connectivity ticket crosses five consoles</h2>
+  <div class="cols">
+    <div class="card"><h3>Today</h3>
+      <ul><li>A workload team reports "A can't reach B on port X".</li>
+      <li>An engineer checks the router, Panorama and firewall, Prisma Access, then AWS security groups, NACLs and Transit Gateway.</li>
+      <li>The answer lives in one person's head.</li></ul></div>
+    <div class="card"><h3>What it costs</h3>
+      <ul><li>Time per ticket (to be measured in the pilot, not assumed).</li>
+      <li>Escalations between network, firewall and cloud teams.</li>
+      <li>"Open the port and see" changes made without knowing the cause.</li></ul></div>
+    <div class="card"><h3>Why not just buy a platform?</h3>
+      <ul><li>SolarWinds watches and measures. NetBrain is the true rival.</li>
+      <li>Norn is narrow, transparent, read-only and fits this exact estate. It does not replace monitoring.</li>
+      <li>See <code>docs/value-proposition.md</code>.</li></ul></div>
+  </div>
+</section>
+
+<!-- 3 -->
+<section class="slide" aria-label="What Norn is">
+  <p class="kicker">What Norn is</p>
+  <h2>Give it a flow. It asks each hop how it would handle it.</h2>
+  <div class="cols">
+    <div class="card">
+      <h3>Example: DC user to prod web, port 443</h3>
+      <div class="hop"><span class="s pass">PASS</span><span>Router: ACL allows, route found</span></div>
+      <div class="hop"><span class="s pass">PASS</span><span>DC firewall: rule allows (asked live)</span></div>
+      <div class="hop"><span class="s pass">PASS</span><span>IPsec tunnel to Transit Gateway</span></div>
+      <div class="hop"><span class="s block">BLOCK</span><span>Inspection firewall: denies, rule named</span></div>
+      <p class="note">Illustrative output. Real names and rules appear in the table and the path map.</p>
+    </div>
+    <div class="card"><h3>Rules it keeps</h3>
+      <ul>
+        <li><b>Read-only.</b> Allowlisted commands and API calls only, every request in an audit log.</li>
+        <li><b>Live.</b> Asks the firewall to policy-match, not a copy of a config.</li>
+        <li><b>Never guesses.</b> Cannot tell? It says UNKNOWN. Any UNKNOWN hop means the trace is not "reachable".</li>
+        <li><b>Credentials stay in-house.</b> Read-only accounts, in environment variables, in your cluster.</li>
+      </ul></div>
+  </div>
+</section>
+
+<!-- 4 -->
+<section class="slide" aria-label="Roadmap overview">
+  <p class="kicker">Roadmap</p>
+  <h2>Each phase widens who benefits, and has a gate</h2>
+  <div class="row">
+    <div class="node phase"><b>Phase 0 · Prove it</b><small>Builders</small>Real-device validation, read-only accounts, deploy behind Entra.</div>
+    <span class="arrow">→</span>
+    <div class="node phase p1"><b>Phase 1 · Network team pilot</b><small>Network staff only</small>Single pane for path troubleshooting.</div>
+    <span class="arrow">→</span>
+    <div class="node phase p2"><b>Phase 2 · Change requests</b><small>Network staff</small>File a ServiceNow change from a block.</div>
+    <span class="arrow">→</span>
+    <div class="node phase p2"><b>Phase 2.5 · Result card</b><small>Staff send, workloads receive</small>A plain answer handed back to the workload team.</div>
+    <span class="arrow">⇢</span>
+    <div class="node phase p3" style="border-style:dashed"><b>Phase 3 · Workload self-check</b><small>Conditional · Entra entitled</small>Built only on a go decision.</div>
+  </div>
+  <div class="card soft"><b>No dates.</b> A phase starts when its gate is met: measured results, a security review and an expand / fix / stop decision. <b>Stopping at Phase 2.5 is a success.</b> Phase 3 is built only if the data from Phases 1 to 2.5 says it is worth it and safe.</div>
+</section>
+
+<!-- 5 -->
+<section class="slide" aria-label="Phase 0">
+  <p class="kicker">Phase 0 · prove it</p>
+  <h2>Nothing else is worth building until the answers are right on real equipment</h2>
+  <div class="cols">
+    <div class="card"><h3>Do</h3>
+      <ul><li>Run the 19 unverified items (V1 to V19) on a lab slice.</li>
+      <li>Capture masked real device output into golden-file tests.</li>
+      <li>Create read-only accounts: AWS role, Cisco <code>show</code>-only, PAN-OS custom role, SCM view-only.</li>
+      <li>Resolve: is Prisma Access managed by Panorama or Strata Cloud Manager?</li>
+      <li>Deploy in Kubernetes behind Entra (oauth2-proxy sidecar).</li></ul></div>
+    <div class="card"><h3>Exit gate</h3>
+      <ul><li>20 known flows, half passing and half failing, compared with a manual trace.</li>
+      <li>At least 90% agreement. Every miss fixed, or reported as UNKNOWN (never a confident wrong answer).</li>
+      <li>Zero requests outside the allowlist in the audit log.</li></ul></div>
+  </div>
+</section>
+
+<!-- 6 -->
+<section class="slide" aria-label="Phase 1">
+  <p class="kicker">Phase 1 · network team pilot</p>
+  <h2>A workload calls. The engineer pastes the flow and sees where it stops.</h2>
+  <div class="cols">
+    <div class="card"><h3>What ships</h3>
+      <ul><li>Cisco, Palo Alto (via Panorama), Prisma Access and AWS in one table and path map.</li>
+      <li>PASS, BLOCK, WARN, UNKNOWN with evidence for each hop.</li>
+      <li>Return-path check, "why no route" for BGP and static routes, read-only console.</li>
+      <li>Entra sign-in, roles, audit by user. Network staff only.</li>
+      <li>New features land here first.</li></ul></div>
+    <div class="card"><h3>What we measure</h3>
+      <ul><li>Minutes per ticket vs a baseline taken before the pilot.</li>
+      <li><b>INCOMPLETE rate</b>: the key quality number.</li>
+      <li>Agreement with engineers' own findings.</li>
+      <li>Escalations between teams.</li>
+      <li>User feedback.</li></ul></div>
+    <div class="card"><h3>Exit gate</h3>
+      <ul><li>Time saved is measured.</li>
+      <li>INCOMPLETE rate under an agreed ceiling.</li>
+      <li>Security review of the deployment passed.</li>
+      <li>Audit log clean.</li></ul></div>
+  </div>
+</section>
+
+<!-- 7 -->
+<section class="slide" aria-label="Phase 1 architecture">
+  <p class="kicker">Phase 1 · how it is deployed</p>
+  <h2>Sign-in at the edge, read-only at the back</h2>
+  <div class="row">
+    <div class="node"><b>Engineer</b><small>Browser</small></div><span class="arrow">→</span>
+    <div class="node"><b>Ingress</b><small>TLS</small></div><span class="arrow">→</span>
+    <div class="node"><b>oauth2-proxy</b><small>Entra login, MFA by policy</small></div><span class="arrow">→</span>
+    <div class="node"><b>Norn</b><small>checks signed token, applies role, audits</small></div><span class="arrow">→</span>
+    <div class="node"><b>Read-only accounts</b><small>Cisco · Panorama · Prisma · AWS</small></div>
+  </div>
+  <div class="cols">
+    <div class="card"><h3>Roles</h3><ul><li><code>viewer</code>: see own traces</li><li><code>pilot</code>: run traces</li><li><code>admin</code>: all traces, console, audit</li></ul></div>
+    <div class="card"><h3>Safety</h3><ul><li>The two containers share one pod. Norn listens on loopback only.</li><li>Norn verifies the Entra token itself, so port-forwarding past the proxy gets 401.</li><li>Device credentials are Kubernetes Secrets.</li></ul></div>
+    <div class="card"><h3>Not yet decided</h3><ul><li>Who owns the Entra app and Conditional Access.</li><li>Client secret vs workload identity.</li><li>Where the audit log ships.</li></ul></div>
+  </div>
+</section>
+
+<!-- 8 -->
+<section class="slide" aria-label="Phase 2">
+  <p class="kicker">Phase 2 · change requests</p>
+  <h2>See a block, file the change from the same screen</h2>
+  <div class="row">
+    <div class="node"><b>1. Block found</b><small>Rule, route, security group or ACL named</small></div><span class="arrow">→</span>
+    <div class="node"><b>2. Request change</b><small>Engineer reviews a pre-filled preview</small></div><span class="arrow">→</span>
+    <div class="node"><b>3. ServiceNow</b><small>Request created; CAB approves as today</small></div><span class="arrow">→</span>
+    <div class="node"><b>4. Retrace</b><small>Ticket number shown on the trace</small></div>
+  </div>
+  <div class="cols">
+    <div class="card"><h3>Pre-filled fields</h3><ul><li>Source, destination, port, protocol</li><li>Blocking component and rule</li><li>Trace ID and evidence summary</li><li>Suggested assignment group (from inventory tags)</li></ul></div>
+    <div class="card"><h3>Guardrails</h3>
+      <ul><li><b>One new write path</b>, to ServiceNow only. Never to a device or cloud.</li>
+      <li>Explicit click, preview, audit by user.</li>
+      <li>Create-only service account; dedupe by flow + component; rate limits.</li>
+      <li><b>Only for BLOCKs it is sure of.</b> UNKNOWN or INCOMPLETE offers an investigation request instead.</li></ul></div>
+  </div>
+</section>
+
+<!-- 9 -->
+<section class="slide" aria-label="Phase 2 needs">
+  <p class="kicker">Phase 2 · what it needs</p>
+  <h2>Three things before any code</h2>
+  <div class="cols">
+    <div class="card"><h3>A decision record</h3><p>Hard rule 1 says nothing Norn sends may change state. A ServiceNow write needs an amendment: ticketing only, explicit click, separate credential, never a device.</p></div>
+    <div class="card"><h3>Facts from the ServiceNow owner</h3><ul><li>Request type: change, standard change or catalog item</li><li>Table and fields</li><li>Assignment-group mapping</li><li>Service-account auth, sandbox access</li></ul><p class="note">None of this is verified yet.</p></div>
+    <div class="card"><h3>A trace store</h3><p>Traces live in memory today. A ticket must link to a trace that still exists, so Phase 2 adds persistent storage with a retention period.</p></div>
+  </div>
+  <div class="card soft"><b>Exit gate:</b> requests filed from Norn are accepted by the change team without rework, and duplicate and rejected rates are low.</div>
+</section>
+
+<!-- 9b -->
+<section class="slide" aria-label="Phase 2.5">
+  <p class="kicker">Phase 2.5 · result card</p>
+  <h2>Give workload teams the answer without giving them the tool</h2>
+  <div class="cols">
+    <div>
+      <div class="screen bad"><span class="note">Result card · example</span>
+        <div class="ans">The network blocks this connection.</div>
+        <p class="mono">10.1.10.25 → 10.20.2.10 · tcp/5432</p>
+        <p class="note">Checked 2026-11-12 10:42 by a network engineer · Ticket CHG-12345<br>Not checked: the application, host firewalls, DNS, load balancers.<br>Next step: a change request has been filed.</p></div>
+    </div>
+    <div class="card"><h3>How it works</h3>
+      <ul><li>The engineer traces the flow, then clicks "Send result card".</li>
+      <li>The server turns the trace into one of three answers: allowed, blocked, could not confirm.</li>
+      <li>Delivered as copyable text and a ServiceNow work note. No new page, link or login.</li>
+      <li>Never holds hop, device, rule, zone or account names, routes, evidence or the map.</li></ul>
+      <h3 style="margin-top:.8em">Why it is its own phase</h3>
+      <ul><li>It builds and tests the same projection layer Phase 3 would need, with an engineer reading each card.</li>
+      <li>It shows whether workloads find the plain answer useful.</li>
+      <li>It records how often the answer is "could not confirm".</li></ul></div>
+  </div>
+</section>
+
+<!-- 9c -->
+<section class="slide" aria-label="Phase 3 go decision">
+  <p class="kicker">Phase 3 · conditional</p>
+  <h2>Build workload self-check only if all of these hold</h2>
+  <div class="cols">
+    <div class="card"><ol style="margin:.2em 0 0;padding-left:1.2em">
+      <li>A large share of tickets are simple "is it allowed" cases.</li>
+      <li>"Could not confirm" is under the agreed ceiling.</li>
+      <li>Workload teams ask for direct access after using result cards.</li></ol></div>
+    <div class="card"><ol start="4" style="margin:.2em 0 0;padding-left:1.2em">
+      <li>A trusted source of workload ownership exists (Entra groups, CMDB or AWS tags).</li>
+      <li>The load plan holds: cache, queue, limits.</li>
+      <li>Security approves the surface after review.</li></ol></div>
+  </div>
+  <div class="card soft"><b>Numbers are set before Phase 1 starts</b>, so the decision is not argued afterwards. If any item fails, stop at Phase 2.5. The result card already delivers most of the value.</div>
+</section>
+
+<!-- 10 -->
+<section class="slide" aria-label="Phase 3">
+  <p class="kicker">Phase 3 · workload self-check · conditional</p>
+  <h2>Workloads see an answer. Staff see the network.</h2>
+  <div class="cols">
+    <div class="card"><h3>Network staff view (Phase 1)</h3>
+      <div class="hop"><span class="s pass">PASS</span><span>Hop names, rules, zones, accounts</span></div>
+      <div class="hop"><span class="s block">BLOCK</span><span>Exact rule and evidence</span></div>
+      <p class="note">Full path map, console, history.</p></div>
+    <div>
+      <div class="screen ok"><span class="note">Workload view · REACHABLE</span><div class="ans">The network allows this connection.</div><p class="note">The app, host firewall and DNS are not checked.</p></div>
+      <div class="screen bad" style="margin-top:1vh"><span class="note">BLOCKED</span><div class="ans">The network blocks this connection.</div><span class="btn">Request access</span></div>
+      <div class="screen warn" style="margin-top:1vh"><span class="note">INCOMPLETE · UNKNOWN · outside the network</span><div class="ans">We could not confirm this.</div><span class="btn">Ask the network team</span></div>
+    </div>
+  </div>
+  <p class="note">The workload view shows only the addresses the user typed. No hop, device, rule, zone, account, route, evidence or map.</p>
+</section>
+
+<!-- 11 -->
+<section class="slide" aria-label="Phase 3 guardrails">
+  <p class="kicker">Phase 3 · the hard parts (if it goes ahead)</p>
+  <h2>A simple screen is the riskiest surface</h2>
+  <table>
+    <thead><tr><th>Risk</th><th>Control</th></tr></thead>
+    <tbody>
+      <tr><td>Hiding fields in the browser leaks them</td><td><b>Projection layer</b> on the server returns one of three outcomes. The full trace is never sent to the workload's browser.</td></tr>
+      <tr><td>Anyone can map the network by trial and error</td><td><b>Scope by ownership</b>: a user may check only flows where the source or destination is theirs (Entra group, CMDB or AWS tag mapping). Rate limits and scan detection.</td></tr>
+      <tr><td>Different messages or timing reveal "no route" vs "firewall"</td><td>Three outcomes only, similar timing.</td></tr>
+      <tr><td>A bug exposes the staff surface</td><td><b>Separate deployment</b>, role <code>norn.workload</code>, no console, no other users' history.</td></tr>
+      <tr><td>"Allowed" is read as "will work"</td><td>Wording says the network allows it, with a note on what is not checked.</td></tr>
+      <tr><td>Hundreds of users overload devices (Cisco SSH is one session, 1 s gap)</td><td>Short-lived cache, queue, global and per-user limits; snapshot fallback.</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- 12 -->
+<section class="slide" aria-label="Risks">
+  <p class="kicker">Risks across all phases</p>
+  <h2>What could stop this</h2>
+  <table>
+    <thead><tr><th>Risk</th><th>Why it matters</th><th>Mitigation</th></tr></thead>
+    <tbody>
+      <tr><td>Wrong confident answer</td><td>Trust is lost fast</td><td>Never-guess rules, evidence, golden-file tests, Phase 0 stop condition</td></tr>
+      <tr><td>High INCOMPLETE rate</td><td>"Could not confirm" too often</td><td>Measure it, model more (NAT, zone firewall, IPv6), gate Phase 3</td></tr>
+      <tr><td>Result card leaks a detail</td><td>A projection bug or a free-text note shows network detail</td><td>Engineer reviews each card; sample review</td></tr>
+      <tr><td>Credentials pod compromised</td><td>One pod holds creds for routers, firewalls, AWS</td><td>Read-only roles, NetworkPolicy, RBAC on exec and Secrets</td></tr>
+      <tr><td>Support burden</td><td>The internal team is the vendor</td><td>Two named owners, docs, CI, pinned dependencies</td></tr>
+      <tr><td>Inventory drift</td><td>Links come from a hand-kept file</td><td>Discovery spec, CI check</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<!-- 13 -->
+<section class="slide" aria-label="Decisions">
+  <p class="kicker">Decisions needed</p>
+  <h2>What we need to start Phase 0</h2>
+  <div class="cols">
+    <div class="card"><ol style="margin:.2em 0 0;padding-left:1.2em">
+      <li>Approve Phase 0 on a lab slice; name two owners.</li>
+      <li>Who provides read-only accounts on Cisco, Panorama, Prisma and AWS, and when?</li>
+      <li>Is Prisma Access managed by Panorama or Strata Cloud Manager?</li>
+      <li>Security review owner and timing, for the pilot and again before Phase 3.</li></ol></div>
+    <div class="card"><ol start="5" style="margin:.2em 0 0;padding-left:1.2em">
+      <li>ServiceNow owner, sandbox, request type, assignment-group mapping (Phase 2).</li>
+      <li>Source of truth for workload ownership (only if Phase 3 goes ahead).</li>
+      <li>Success numbers: baseline minutes per ticket, the INCOMPLETE ceiling, stop conditions.</li>
+      <li>The Phase 3 go numbers: share of simple tickets, "could not confirm" ceiling.</li>
+      <li>May redacted copies go to an AI tool at all?</li></ol></div>
+  </div>
+  <p class="note">Full write-up: <code>docs/norn-roadmap.md</code>. Related: <code>auth-spec.md</code>, <code>value-proposition.md</code>, <code>ai-safe-export-spec.md</code>, <code>gaps-and-roadmap.md</code>.</p>
+</section>
+
+</div>
+
+<nav class="bar" aria-label="Slide controls">
+  <button id="prev" type="button" aria-label="Previous slide">← Prev</button>
+  <div class="prog" aria-hidden="true"><i id="bar"></i></div>
+  <span id="count" role="status" aria-live="polite">1 / 15</span>
+  <button id="next" type="button" aria-label="Next slide">Next →</button>
+</nav>
+
+<script>
+(function(){
+  var slides=[].slice.call(document.querySelectorAll('section.slide'));
+  var i=0,bar=document.getElementById('bar'),count=document.getElementById('count');
+  function show(n,push){
+    i=Math.max(0,Math.min(slides.length-1,n));
+    slides.forEach(function(s,k){s.classList.toggle('on',k===i);s.setAttribute('tabindex',k===i?'0':'-1')});
+    count.textContent=(i+1)+' / '+slides.length;
+    bar.style.width=((i+1)/slides.length*100)+'%';
+    if(push!==false){try{history.replaceState(null,'','#'+(i+1))}catch(e){}}
+    slides[i].scrollTop=0;
+  }
+  document.getElementById('prev').addEventListener('click',function(){show(i-1)});
+  document.getElementById('next').addEventListener('click',function(){show(i+1)});
+  document.addEventListener('keydown',function(e){
+    if(e.altKey||e.ctrlKey||e.metaKey)return;
+    var k=e.key;
+    if(k==='ArrowRight'||k==='PageDown'||k===' '){e.preventDefault();show(i+1)}
+    else if(k==='ArrowLeft'||k==='PageUp'){e.preventDefault();show(i-1)}
+    else if(k==='Home'){e.preventDefault();show(0)}
+    else if(k==='End'){e.preventDefault();show(slides.length-1)}
+  });
+  var h=parseInt((location.hash||'').slice(1),10);
+  show(isNaN(h)?0:h-1,false);
+})();
+</script>
+</body>
+</html>
