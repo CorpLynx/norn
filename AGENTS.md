@@ -7,6 +7,7 @@ and where to look next. Detail lives in `docs/`:
 |---|---|
 | `docs/architecture.md` | changing the engine, adding a driver, or debugging a trace |
 | `docs/gaps-and-roadmap.md` | picking up the next piece of work, or judging whether a result can be trusted |
+| `docs/engine-review-open.md` | open findings from the 2026-12-04 engine review (what is still over-confident, audit gaps) |
 | `docs/decisions.md` | wondering why something is built the way it is (and before reversing it) |
 | `docs/discovery-spec.md` | building the topology crawler (`norn topology ...`); rationale is in `docs/topology-discovery-design.md` |
 | `docs/design-guide.md` | changing the web UI: colour, type, layout, components, motion (the UI is branded "Norn") |

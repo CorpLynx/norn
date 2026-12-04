@@ -31,7 +31,7 @@ change device state or bypass a guard, but several places that gave a confident 
   A post-NAT egress interface without a zone is UNKNOWN.
 - **Loop key** includes protocol and ports. The demo's fw-aws-1 now source-NATs internet-bound traffic to its untrust
   interface, whose ENI has an Elastic IP (the internet gateway check needs it, as real AWS does).
-Still open from the review (not fixed here): Cisco CEF "no route" parsed as a discard route, NAT detection on early BLOCKs
+Still open from the review (not fixed here; details, effort and order in `docs/engine-review-open.md`): Cisco CEF "no route" parsed as a discard route, NAT detection on early BLOCKs
 and abbreviated interface names, incomplete ARP as PASS, the per-check peer-ENI lookup that can raise AmbiguousEni, NACLs
 that are not returned, AssumeRole not audited, inventory host/port validation, and the discovery items.
 
