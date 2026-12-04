@@ -663,7 +663,7 @@ def panos_test_nat(ctx: Ctx, device: str, from_zone: str | None, to_zone: str | 
     c = _panos_client(ctx, device)
     fz, tz = _zones(c, flow, from_zone, to_zone)
     rule = c.nat_match(flow, fz, tz)
-    nat = _nat_translation(c, rule, None) if rule else None
+    nat = _nat_translation(c, rule, None, flow) if rule else None  # the flow decides a bi-directional rule's direction
     ctx.emit({"Device": device, "FromZone": fz, "ToZone": tz, "Rule": rule or "(no match)",
               "TranslatedSource": nat.new_src if nat else None, "TranslatedDestination": nat.new_dst if nat else None,
               "TranslatedPort": nat.new_port if nat else None})

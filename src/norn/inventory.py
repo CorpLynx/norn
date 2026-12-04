@@ -226,6 +226,16 @@ class Inventory:
             return None
         return next(n for n in self.networks if n.prefix == best)
 
+    def outside_known_networks(self, ip: str) -> bool:
+        """True only for a global unicast address outside every inventory network: the one case where a path that
+        leaves norn's map may be reported EXITED (D19). A private, shared, multicast or reserved address, an address
+        inside an inventory network, or text that is not an IP is internal or unclear: never guess that it left."""
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return addr.is_global and not addr.is_multicast and self.network_for(ip) is None
+
     def account(self, name_or_id: str) -> AwsAccount | None:
         for acct in self.aws_accounts:
             if name_or_id in (acct.name, acct.account_id):

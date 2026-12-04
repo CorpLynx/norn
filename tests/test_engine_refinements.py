@@ -49,14 +49,14 @@ def some_device(t):
     return next(n for n, d in t.inv.devices.items() if d.platform == "cisco_iosxe" and not d.aws)
 
 
-def run_egress(nh, monkeypatch=None):
+def run_egress(nh, monkeypatch=None, flow=None):
     t = Scripted([])
     dev = some_device(t)
     t.steps = [egress_step(nh, dev)]
     monkeypatch.setattr(t.inv, "link_from_device", lambda *a, **k: None) if monkeypatch else None
     monkeypatch.setattr(t.inv, "device_by_address", lambda ip: None)
     monkeypatch.setattr(t.inv, "ambiguous_owners", lambda ip: [])
-    return t.trace(FLOW), dev
+    return t.trace(flow or FLOW), dev
 
 
 # ---- 1. unknown next hop ----------------------------------------------------------------------------------
@@ -82,7 +82,7 @@ def test_next_hop_inside_an_inventory_network_is_unknown_even_if_global(monkeypa
 
 
 def test_public_unknown_next_hop_is_exited_with_info_hop(monkeypatch):
-    r, dev = run_egress("8.8.8.8", monkeypatch)
+    r, dev = run_egress("8.8.8.8", monkeypatch, Flow(src=FLOW.src, dst="1.1.1.1", protocol="tcp", dst_port=443))
     assert r.outcome == Outcome.EXITED
     hop = r.hops[-1]
     assert hop.component == "next-hop" and hop.status == Status.INFO and hop.node == dev

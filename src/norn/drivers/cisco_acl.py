@@ -102,15 +102,24 @@ def _entry_match(rec: dict[str, Any], flow: Flow) -> bool | None:
                                    rec["SRC_PORT_RANGE_START"], rec["SRC_PORT_RANGE_END"]))
         results.append(_port_match(flow.dst_port, rec["DST_PORT_MATCH"], rec["DST_PORT"],
                                    rec["DST_PORT_RANGE_START"], rec["DST_PORT_RANGE_END"]))
+    for side in ("SRC", "DST"):  # precedence / tos are not evaluated, for any protocol
+        if rec.get(f"{side}_PORT_MATCH") in ("precedence", "tos"):
+            results.append(None)
     flags = (rec.get("TCP_FLAG") or "").split()
-    if "established" in flags or "+ack" in flags or "ack" in flags or "rst" in flags:
-        # The first packet of a new TCP flow (SYN) never matches these.
-        results.append(False)
-    elif flags:
-        results.append(None)
+    if flags:
+        lone = len(flags) == 1 and not rec.get("FLAGS_MATCH")
+        if lone and flags[0] in ("established", "ack", "+ack", "rst"):
+            if not flow.reply:
+                results.append(False)  # the first packet of a new TCP flow (SYN) has neither ACK nor RST
+            elif flags[0] == "rst":
+                results.append(None)  # a normal reply carries ACK, not RST: whether this one resets is unknown
+            else:
+                results.append(True)  # a reply carries ACK: `established` / `ack` match
+        else:
+            results.append(None)  # several flags or match-any / match-all: not evaluated
     icmp_type = rec.get("ICMP_TYPE")
     if icmp_type and proto == 1:
-        results.append(icmp_type == "echo")  # norn models ICMP as echo-request
+        results.append(icmp_type == ("echo-reply" if flow.reply else "echo"))  # norn models ICMP as echo / echo-reply
 
     if any(r is False for r in results):
         return False

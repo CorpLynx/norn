@@ -42,6 +42,10 @@ class Flow:
     src_port: int | None = None
     application: str | None = None
     user: str | None = None
+    # True only for the return trace (symmetry.return_flow): these packets answer an established exchange (a TCP
+    # reply carries ACK, an ICMP reply is echo-reply), which stateless filters (IOS ACLs, AWS NACLs) match differently
+    # from a new flow. Stateful devices still evaluate it as a new session (D16).
+    reply: bool = False
 
     def __post_init__(self) -> None:
         ipaddress.ip_address(self.src)
@@ -147,6 +151,8 @@ class TraceResult:
                     out.pop("elapsed_ms", None)  # additive field: absent unless timed
                 if isinstance(value, Hop) and out.get("link") is None:
                     out.pop("link", None)  # additive field: only with a `topology:` section
+                if isinstance(value, Flow) and not out.get("reply"):
+                    out.pop("reply", None)  # additive field: only on a return flow
                 return out
             if isinstance(value, list):
                 return [convert(v) for v in value]

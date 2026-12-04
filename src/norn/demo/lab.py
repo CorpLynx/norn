@@ -147,7 +147,13 @@ PANOS: dict[str, dict[str, Any]] = {
             {"name": "deny-all-log", "from": ["any"], "to": ["any"], "source": ["any"], "destination": ["any"],
              "application": ["any"], "service": ["any"], "action": "deny"},
         ],
-        "nat": [],
+        # Centralised egress: internet-bound traffic leaves with the untrust interface address, whose ENI carries the
+        # Elastic IP the internet gateway needs. Internal (east-west) destinations are not translated.
+        "nat": [
+            {"name": "snat-internet", "from": ["from-tgw"], "to": ["to-tgw"], "source": ["10.0.0.0/8", "100.64.0.0/10"],
+             "destination": ["10.0.0.0/8", "100.64.0.0/10"], "negate_destination": True, "service": ["any"],
+             "snat_interface": "ethernet1/2"},
+        ],
     },
 }
 
@@ -168,7 +174,7 @@ SCM = {
     "rules": {
         "Mobile Users": [
             {"name": "block-ssh-from-mobile", "from": ["trust"], "to": ["any"], "source": ["any"], "destination": ["any"],
-             "application": ["ssh"], "service": ["application-default"], "action": "deny"},
+             "application": ["ssh"], "service": ["svc-ssh"], "action": "deny"},  # an explicit port: provable
             {"name": "allow-corp-web", "from": ["trust"], "to": ["trust"], "source": ["MU-pool"],
              "destination": ["corp-nets"], "application": ["any"], "service": ["svc-https"], "action": "allow"},
             {"name": "allow-corp-dns", "from": ["trust"], "to": ["trust"], "source": ["MU-pool"],
@@ -186,7 +192,8 @@ SCM = {
                       {"name": "branch-12", "ip_netmask": "10.50.12.0/24"}, {"name": "corp-dns", "ip_netmask": "10.30.1.53/32"}],
         "address-groups": [{"name": "corp-nets", "static": ["corp-10"]}, {"name": "branch-nets", "static": ["branch-12"]}],
         "services": [{"name": "svc-https", "protocol": {"tcp": {"port": "443"}}},
-                     {"name": "svc-dns", "protocol": {"udp": {"port": "53"}}}],
+                     {"name": "svc-dns", "protocol": {"udp": {"port": "53"}}},
+                     {"name": "svc-ssh", "protocol": {"tcp": {"port": "22"}}}],
         "service-groups": [],
         "application-groups": [],
         "application-filters": [],
@@ -330,7 +337,7 @@ def _aws_model() -> dict[str, Any]:
     ]
 
     def eni(name: str, acct: str, sub: str, ip: str, group: str, *, instance: str | None = None, index: int = 0,
-            sdc: bool = True, desc: str = "", itype: str = "interface") -> dict[str, Any]:
+            sdc: bool = True, desc: str = "", itype: str = "interface", public: str | None = None) -> dict[str, Any]:
         e = {"NetworkInterfaceId": ENI[name], "SubnetId": s[sub]["SubnetId"], "VpcId": s[sub]["VpcId"], "OwnerId": acct,
              "AvailabilityZone": AZ, "PrivateIpAddress": ip, "PrivateIpAddresses": [{"PrivateIpAddress": ip, "Primary": True}],
              "Groups": [{"GroupId": sg[group]}], "SourceDestCheck": sdc, "InterfaceType": itype,
@@ -339,13 +346,16 @@ def _aws_model() -> dict[str, Any]:
             e["RequesterManaged"] = True  # AWS creates and owns these in the customer's subnet
         if instance:
             e["Attachment"] = {"InstanceId": instance, "DeviceIndex": index, "Status": "attached"}
+        if public:  # an Elastic IP: what an internet gateway needs to forward this ENI's traffic
+            e["Association"] = {"PublicIp": public, "IpOwnerId": acct, "AllocationId": rid("eipalloc", name)}
+            e["PrivateIpAddresses"][0]["Association"] = dict(e["Association"])
         return e
 
     enis = [
         eni("fw-trust", ACCT_NET, "insp-fw-trust", "10.100.1.10", "fw", instance=FW_AWS_INSTANCE, index=1, sdc=False,
             desc="fw-aws-1 ethernet1/1"),
         eni("fw-untrust", ACCT_NET, "insp-fw-untrust", "10.100.2.10", "fw", instance=FW_AWS_INSTANCE, index=2, sdc=False,
-            desc="fw-aws-1 ethernet1/2"),
+            desc="fw-aws-1 ethernet1/2", public="198.51.100.60"),
         eni("web01", ACCT_PROD, "prod-app", "10.20.1.50", "web", instance=rid("i", "web01"), desc="web01"),
         eni("db01", ACCT_PROD, "prod-db", "10.20.2.10", "db", desc="RDSNetworkInterface (orders-db)"),
         eni("dns01", ACCT_SHARED, "shared-svc", "10.30.1.53", "dns", instance=rid("i", "dns01"), desc="dns01"),

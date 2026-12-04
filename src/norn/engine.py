@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 import time
 from typing import Any, Callable
 
@@ -266,6 +265,14 @@ class Tracer:
             lk, there = hit.link, hit.far_end
             hop = link_hop(hit, lk.name, f"{eg.device} {eg.interface} -> {there.label()}", self.tagged)
             if there.external:
+                # A declared external link (ISP, carrier, partner) may legitimately carry private destinations; only a
+                # destination inside one of the inventory's own networks proves the flow should not leave here.
+                if self.inv.network_for(flow.dst) is not None:
+                    why = (f"{flow.dst} is in a known internal network but the path leaves via {eg.device} "
+                           f"{eg.interface} to {there.external}; a misroute or a missing route, not verified")
+                    return None, Outcome.INCOMPLETE, why, Hop(domain="engine", node=eg.device, component="next-hop",
+                                                              status=Status.UNKNOWN, summary=why,
+                                                              location=self.device_location(dev))
                 return None, Outcome.EXITED, f"leaves via {eg.device} {eg.interface} to {there.external}", hop
             return self._from_link_end(there), None, "", hop
         if dev.aws:
@@ -290,6 +297,12 @@ class Tracer:
             return None, Outcome.INCOMPLETE, why, Hop(domain="engine", node=eg.device, component="next-hop",
                                                        status=Status.UNKNOWN, summary=why)
         hint = "run 'norn inventory discover' or add a link"
+        if self._leaves_known_network(eg.next_hop) and not self.inv.outside_known_networks(flow.dst):
+            why = (f"{flow.dst} is an internal address but {eg.device} forwards it to {eg.next_hop}, a public next hop "
+                   "outside the inventory; a misroute or a missing route, not verified")
+            return None, Outcome.INCOMPLETE, why, Hop(domain="engine", node=eg.device, component="next-hop",
+                                                      status=Status.UNKNOWN, summary=why,
+                                                      location=self.device_location(dev))
         if self._leaves_known_network(eg.next_hop):
             return None, Outcome.EXITED, (f"next hop {eg.next_hop} from {eg.device} is not in the inventory "
                                           f"({hint})"), Hop(domain="engine", node=eg.device, component="next-hop",
@@ -306,11 +319,7 @@ class Tracer:
     def _leaves_known_network(self, ip: str) -> bool:
         """True only for a global address outside every inventory network. A private address, an address inside an
         inventory network, or text that is not an IP is internal/unclear (never guess that it left)."""
-        try:
-            addr = ipaddress.ip_address(ip)
-        except ValueError:
-            return False
-        return addr.is_global and self.inv.network_for(ip) is None
+        return self.inv.outside_known_networks(ip)
 
     def _failure_outcome(self, exc: Exception, pos: Position) -> tuple[bool, Hop | None]:
         """Shared handling for a driver or egress-resolution failure: (cancelled, UNKNOWN hop to append)."""
@@ -382,7 +391,7 @@ class Tracer:
             for _ in range(self.max_hops):  # step cap: a loop guard; the real limit is len(hops) below
                 if len(hops) >= self.max_hops:
                     break
-                key = f"{pos!r}|{flow.src}|{flow.dst}"
+                key = f"{pos!r}|{flow.src}|{flow.dst}|{flow.protocol}|{flow.src_port}|{flow.dst_port}"
                 if key in visited:
                     outcome, reason = Outcome.BLOCKED, f"forwarding loop: {pos} visited twice"
                     break

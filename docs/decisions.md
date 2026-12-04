@@ -3,6 +3,38 @@
 Short records of choices made while building norn. Each one says why it was made, so a later
 change can be judged against the original reason. Newest first.
 
+## D24. Engine review: confident answers where Norn should say UNKNOWN (2026-12-04)
+A review of every engine (seven parallel reviews, each finding checked against the code and most reproduced) found no way to
+change device state or bypass a guard, but several places that gave a confident verdict on a guess. Fixed:
+- **EXITED needs the destination outside every known network** (`Inventory.outside_known_networks`: global, not multicast,
+  in no inventory network), not only the exit point. Applies to a public next hop (engine), an AWS internet gateway, a
+  VGW/VPN exit with no link, and Prisma Access with no service-connection route (now UNKNOWN for an internal destination).
+  A declared `external` link (ISP, carrier, partner) may carry private destinations, so it is INCOMPLETE only for a
+  destination inside an inventory network.
+- **Internet gateway:** AWS forwards only from a source with a public IPv4 or EIP: none is BLOCK, an ENI that cannot be
+  found is UNKNOWN. A NAT gateway's public IP counts for the traffic it translated.
+- **Failed reads:** an AWS prefix list that cannot be read raises (it used to be "no entries", and swallowed deadline and
+  cancel); an SCM page without a `data` list raises; an empty SCM rulebase is UNKNOWN, not "interzone default denies";
+  SCM paging follows `total`.
+- **Return flow:** `Flow.reply` marks the return trace. IOS ACL `established` / lone `ack` match a reply (never a new flow),
+  ICMP is echo-reply for a reply in IOS ACLs and AWS NACLs. A return trace that EXITED is symmetry UNKNOWN (exit 4).
+- **IOS ACL entries** with several TCP flags or match-any/match-all, or a precedence/tos qualifier (any protocol), are
+  uncertain.
+- **AWS SG references** match within one VPC or over an active peering the walk crossed; anything else (including across a
+  Transit Gateway, whose referencing option Norn does not read) is UNKNOWN. A CIDR allow still wins.
+- **Prisma:** `application-default` is uncertain (Norn does not know App-ID default ports; the demo's ssh deny rule now
+  names tcp/22). Service source ports are checked. Tied service connections are UNKNOWN. An IPv6 address range no longer
+  crashes the hop.
+- **PAN-OS NAT:** a bi-directional static rule matched by an inbound flow to the translated address is the reverse
+  translation (DNAT to the original address); an unresolvable or ambiguous case is UNKNOWN. A translated pool or subnet is
+  UNKNOWN (the address is chosen per session); an interface-address `ip` is the interface's own address (mask dropped).
+  A post-NAT egress interface without a zone is UNKNOWN.
+- **Loop key** includes protocol and ports. The demo's fw-aws-1 now source-NATs internet-bound traffic to its untrust
+  interface, whose ENI has an Elastic IP (the internet gateway check needs it, as real AWS does).
+Still open from the review (not fixed here): Cisco CEF "no route" parsed as a discard route, NAT detection on early BLOCKs
+and abbreviated interface names, incomplete ARP as PASS, the per-check peer-ENI lookup that can raise AmbiguousEni, NACLs
+that are not returned, AssumeRole not audited, inventory host/port validation, and the discovery items.
+
 ## D23. Renamed to Norn (2026-11-24)
 The tool was `nettrace` in code and docs while the UI was already branded Norn. One name now, everywhere. This is a clean
 break: there are no users yet, so there are no `nettrace` aliases, no fallback environment variables and no deprecation

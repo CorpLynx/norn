@@ -364,14 +364,29 @@ class PanosClient:
             [f"{pos}-rulebase/{rulebase}/rules/entry[@name={q}]" for pos in ("pre", "post")],
         )
 
-    def address_value(self, name: str) -> str | None:
-        """Resolve an address object to its first IP, or return the literal if it already is one."""
-        literal = name.split("/")[0]
+    def address_single(self, name: str) -> tuple[str | None, str | None]:
+        """Resolve an address to exactly one IP. Returns (ip, None) when it is one address, (None, raw) when it is a
+        subnet, range or pool (raw is the configured value), and (None, None) when it cannot be resolved."""
+        name = name.strip()
         try:
-            ipaddress.ip_address(literal)
-            return literal
+            net = ipaddress.ip_network(name, strict=False)
+            return (str(net.network_address), None) if net.num_addresses == 1 else (None, name)
         except ValueError:
             pass
+        raw = self._address_raw(name)
+        if not raw:
+            return None, None
+        raw = raw.strip()
+        try:
+            if "-" in raw:
+                lo, hi = (x.strip() for x in raw.split("-", 1))
+                return (lo, None) if ipaddress.ip_address(lo) == ipaddress.ip_address(hi) else (None, raw)
+            net = ipaddress.ip_network(raw, strict=False)
+        except ValueError:
+            return None, None
+        return (str(net.network_address), None) if net.num_addresses == 1 else (None, raw)
+
+    def _address_raw(self, name: str) -> str | None:
         vsys = _quote_xpath(self.device.vsys or "vsys1")[1:-1]
         q = _quote_xpath(name)
         result = self._lookup(
@@ -382,8 +397,23 @@ class PanosClient:
         )
         if result is None:
             return None
-        value = result.findtext(".//ip-netmask") or result.findtext(".//ip-range")
-        return value.split("/")[0].split("-")[0] if value else None
+        return result.findtext(".//ip-netmask") or result.findtext(".//ip-range")
+
+    def interface_address(self, name: str) -> str | None:
+        """An interface-address SNAT `ip`: the interface's own address, configured with its mask ("203.0.113.5/24")
+        either literally or as an address object. It is one address (the host part), never a pool."""
+        name = name.strip()
+        raw = name if "/" in name or _is_ip(name) else (self._address_raw(name) or "")
+        host = raw.strip().split("/")[0]
+        return host if _is_ip(host) else None
+
+
+def _is_ip(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
 
 
 LOCAL_VSYS = "/config/devices/entry[@name='localhost.localdomain']/vsys/entry[@name='{vsys}']"
@@ -589,7 +619,17 @@ class NatResult:
         return f"{self.rule}: " + (", ".join(parts) if parts else "no translation")
 
 
-def _nat_translation(client: PanosClient, rule: str, egress_if: str | None) -> NatResult:
+def _single(client: PanosClient, rule: str, what: str, name: str) -> str:
+    ip, pool = client.address_single(name)
+    if pool is not None:
+        raise DeviceError(f"{client.device.name}: NAT rule {rule} matched but the translated {what} is a pool "
+                          f"({pool}); the address used is chosen per session")
+    if not ip:
+        raise DeviceError(f"{client.device.name}: NAT rule {rule} matched but the {what} translation is unresolved")
+    return ip
+
+
+def _nat_translation(client: PanosClient, rule: str, egress_if: str | None, flow: Flow | None = None) -> NatResult:
     res = NatResult(rule=rule)
     cfg = client.rule_config("nat", rule)
     if cfg is None:
@@ -600,14 +640,20 @@ def _nat_translation(client: PanosClient, rule: str, egress_if: str | None) -> N
         iface_ip = st.findtext(".//interface-address/ip")
         iface = st.findtext(".//interface-address/interface")
         member = st.findtext(".//translated-address/member") or st.findtext(".//translated-address")
+        static = st.find("static-ip")
+        bidir = static is not None and (static.findtext("bi-directional") or "").strip().lower() == "yes"
         if iface_ip:
-            res.new_src = client.address_value(iface_ip)
+            res.new_src = client.interface_address(iface_ip)
         elif iface or st.find(".//interface-address") is not None:
             ifs = client.interfaces()
-            ip = ifs.get(iface or egress_if or "", {}).get("ip", "")
-            res.new_src = ip.split("/")[0] or None
+            ip = ifs.get(iface or egress_if or "", {}).get("ip", "").split("/")[0]
+            res.new_src = ip if _is_ip(ip) else None  # "N/A" (unnumbered) is unresolved, not an address
         elif member:
-            res.new_src = client.address_value(member.strip())
+            if bidir and flow is not None:
+                translated, _pool = client.address_single(member.strip())
+                if translated and flow.dst == translated:
+                    return _bidirectional_reverse(client, rule, cfg, flow, translated)
+            res.new_src = _single(client, rule, "source", member.strip())
         if not res.new_src:
             raise DeviceError(f"{client.device.name}: NAT rule {rule} matched but the source translation is unresolved")
     for tag in ("destination-translation", "dynamic-destination-translation"):
@@ -616,13 +662,32 @@ def _nat_translation(client: PanosClient, rule: str, egress_if: str | None) -> N
             addr = dt.findtext("translated-address")
             port = dt.findtext("translated-port")
             if addr:
-                res.new_dst = client.address_value(addr.strip())
+                res.new_dst = _single(client, rule, "destination", addr)
             if port and port.strip().isdigit():
                 res.new_port = int(port)
             if not res.new_dst:
                 raise DeviceError(f"{client.device.name}: NAT rule {rule} matched but the destination translation "
                                   "is unresolved")
     return res
+
+
+def _bidirectional_reverse(client: PanosClient, rule: str, cfg: Any, flow: Flow, translated: str) -> NatResult:
+    """A bi-directional static NAT also translates the destination of inbound traffic addressed to the
+    translated IP back to the original source address. Never guess which address that is."""
+    dev = client.device.name
+    members = [m.text.strip() for m in cfg.findall("source/member") if m.text and m.text.strip()]
+    if len(members) != 1:
+        raise DeviceError(f"{dev}: NAT rule {rule}: bi-directional NAT reverse translation unresolved "
+                          "(original source is not a single address)")
+    orig, _pool = client.address_single(members[0])
+    if not orig:
+        raise DeviceError(f"{dev}: NAT rule {rule}: bi-directional NAT reverse translation unresolved "
+                          f"(original source {members[0]!r} is not exactly one address)")
+    if flow.src == orig:
+        raise DeviceError(f"{dev}: NAT rule {rule}: bi-directional NAT direction is ambiguous "
+                          f"(flow source {flow.src} is the original source and the destination is the translated "
+                          "address)")
+    return NatResult(rule=rule, new_dst=orig)
 
 
 def _router_for(client: PanosClient, ingress: str | None) -> str:
@@ -687,7 +752,7 @@ def step(client: PanosClient, at: DeviceAt, flow: Flow) -> StepResult:
 
     # NAT is evaluated with pre-NAT zones; DNAT changes the egress zone used by security policy.
     nat_rule = client.nat_match(flow, from_zone, to_zone)
-    nat = _nat_translation(client, nat_rule, fib.interface) if nat_rule else None
+    nat = _nat_translation(client, nat_rule, fib.interface, flow) if nat_rule else None
     egress_fib = fib
     if nat and nat.new_dst and nat.new_dst != flow.dst:
         post = client.fib_lookup(router, nat.new_dst)
@@ -699,7 +764,13 @@ def step(client: PanosClient, at: DeviceAt, flow: Flow) -> StepResult:
                                    nat=nat.describe())], flow, outcome=Outcome.BLOCKED,
                               reason=f"{dev.name}: no route to {nat.new_dst}{why}")
         egress_fib = post
-        to_zone = ifs.get(post.interface or "", {}).get("zone") or to_zone
+        post_zone = ifs.get(post.interface or "", {}).get("zone") or None
+        if not post_zone:
+            return StepResult([hop(Status.UNKNOWN, f"zone unknown (from={from_zone} to={post_zone}); post-NAT egress "
+                                   f"{post.interface} has no zone; policy not evaluated", ingress=ingress,
+                                   egress=post.interface, nat=nat.describe())], flow, outcome=Outcome.INCOMPLETE,
+                              reason=f"{dev.name}: no zone for post-NAT egress interface")
+        to_zone = post_zone
 
     loc.update({k: v for k, v in (("zone_from", from_zone), ("zone_to", to_zone), ("vrf", router)) if v})
     match = client.security_match(flow, from_zone, to_zone)

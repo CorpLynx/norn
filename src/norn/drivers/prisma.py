@@ -23,12 +23,14 @@ from norn.discovery.view import Unusable, declared_only, link_hop, unusable_hop
 from norn.errors import CredentialError, Deadline, DeviceError, ReadOnlyViolation
 from norn.inventory import Inventory
 from norn.models import Evidence, Flow, Hop, Outcome, Status
-from norn.netutil import ip_in_range, longest_match, port_in_spec, protocol_number
+from norn.netutil import ip_in_range, longest_match, protocol_number
 from norn.readonly import check_http_method, check_scm_endpoint
 from norn.steps import AwsAt, DeviceAt, PrismaAt, StepResult, ipv6_unknown
 
 DEFAULT_API_URL = "https://api.strata.paloaltonetworks.com"
 DEFAULT_TOKEN_URL = "https://auth.apps.paloaltonetworks.com/am/oauth2/access_token"
+
+MAX_PAGES = 200
 
 PREDEFINED_SERVICES = {
     "service-http": {"tcp": {"port": "80,8080"}},
@@ -75,9 +77,16 @@ class ScmClient:
             raise DeviceError(f"SCM token request failed: {exc}") from None
         if resp.status_code != 200:  # includes 3xx: the client secret is never sent to a redirect target
             raise DeviceError(f"SCM token request failed: HTTP {resp.status_code}")
-        body = resp.json()
-        self._token = body["access_token"]
-        self._token_expiry = time.time() + int(body.get("expires_in", 900))
+        try:
+            body = resp.json()
+            token = body["access_token"]
+            expires = int(body.get("expires_in", 900))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise DeviceError("SCM token response is not valid (no access_token); body not shown") from None
+        if not isinstance(token, str) or not token:
+            raise DeviceError("SCM token response is not valid (no access_token); body not shown")
+        self._token = token
+        self._token_expiry = time.time() + expires
         return self._token
 
     # Simulation seam (demo lab, tests): callable(endpoint, params) -> response JSON dict.
@@ -134,13 +143,25 @@ class ScmClient:
             return self._cache[key]
         items: list[dict[str, Any]] = []
         limit, offset = 500, 0
-        while True:
+        for _page in range(MAX_PAGES):
             q = {**params, "limit": limit, "offset": offset}
-            data = self._get_page(endpoint, q).get("data", [])
+            page = self._get_page(endpoint, q)
+            # A 200 without a `data` list (missing, null, an `_errors` body) is an unanswered query, never "no rows".
+            data = page.get("data") if isinstance(page, dict) else None
+            if not isinstance(data, list):
+                raise DeviceError(f"SCM GET {endpoint}: response has no 'data' list (not an answer)")
             items.extend(data)
-            if len(data) < limit:
-                break
-            offset += limit
+            total = page.get("total")
+            if not data:
+                break  # an empty page ends the listing
+            offset += len(data)  # SCM may clamp the limit, so advance by what arrived
+            if isinstance(total, int) and not isinstance(total, bool):
+                if offset >= total:
+                    break
+            elif len(data) < limit:
+                break  # no total given: fall back to a short page
+        else:
+            raise DeviceError(f"SCM GET {endpoint}: more than {MAX_PAGES} pages; giving up")
         self.evidence.append(Evidence("strata-cloud-manager", f"GET {endpoint} {params}", f"{len(items)} items"))
         self._cache[key] = items
         return items
@@ -228,9 +249,8 @@ class Resolver:
         uncertain = False
         for name in services:
             if name == "application-default":
-                # With --application we assume the flow uses that app's standard port(s).
-                if rule_apps == ["any"] or (flow.application and flow.application in rule_apps):
-                    return True
+                # PAN-OS matches `application-default` only on the application's standard ports, which norn
+                # does not know (neither for app "any" nor for --application), so it is never a certain match.
                 uncertain = True
                 continue
             obj = PREDEFINED_SERVICES.get(name) or (self.scm.objects("services", self.folder).get(name) or {}).get("protocol")
@@ -246,11 +266,40 @@ class Resolver:
                 continue
             key = {6: "tcp", 17: "udp"}.get(proto)
             if key and key in obj:
-                r = port_in_spec(flow.dst_port, obj[key].get("port", ""))
+                entry = obj[key] if isinstance(obj[key], dict) else {}
+                r = _port_spec(flow.dst_port, entry.get("port", ""))
+                if r is not False and entry.get("source_port"):
+                    # The service also restricts the source port: both must match.
+                    rs = _port_spec(flow.src_port, entry["source_port"])
+                    r = False if rs is False else (None if (rs is None or r is None) else True)
                 if r is True:
                     return True
                 uncertain = uncertain or r is None
         return None if uncertain else False
+
+
+def _port_spec(port: int | None, spec: Any) -> bool | None:
+    """Port-spec match like netutil.port_in_spec, but an unparseable part is None (can't tell), not False."""
+    if port is None:
+        return None
+    result: bool | None = False
+    for part in str(spec).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        lo, sep, hi = part.partition("-")
+        if sep:
+            if not (lo.strip().isdigit() and hi.strip().isdigit()):
+                result = None if result is False else result
+                continue
+            if int(lo) <= port <= int(hi):
+                return True
+        elif part.isdigit():
+            if int(part) == port:
+                return True
+        else:
+            result = None if result is False else result
+    return result
 
 
 def _literal_match(ip: str, value: str) -> bool | None:
@@ -260,6 +309,8 @@ def _literal_match(ip: str, value: str) -> bool | None:
             a, b = value.split("-", 1)
             return ip_in_range(ip, a.strip(), b.strip())
         return ipaddress.ip_address(ip) in ipaddress.ip_network(value, strict=False)
+    except TypeError:  # an IPv6 object against an IPv4 flow (or the reverse): the address families differ
+        return False
     except ValueError:
         return None
 
@@ -346,10 +397,16 @@ def step(scm: ScmClient, inv: Inventory, at: PrismaAt, flow: Flow, view: Any = N
     # Routing (from the inventory; Prisma Access routing state isn't exposed by the config API).
     sc_match = None
     best = None
+    tied: list[Any] = []
     for sc in cfg.service_connections:
         hit = longest_match(flow.dst, sc.routes)
-        if hit and (best is None or ipaddress.ip_network(hit).prefixlen > ipaddress.ip_network(best).prefixlen):
-            best, sc_match = hit, sc
+        if not hit:
+            continue
+        plen = ipaddress.ip_network(hit).prefixlen
+        if best is None or plen > ipaddress.ip_network(best).prefixlen:
+            best, sc_match, tied = hit, sc, [sc]
+        elif plen == ipaddress.ip_network(best).prefixlen:
+            tied.append(sc)
     if dst_loc:
         to_zone, route = cfg.user_zone, f"{flow.dst} is a Prisma Access {dst_loc[0].replace('_', ' ')} ({dst_loc[1]})"
     elif sc_match:
@@ -365,7 +422,24 @@ def step(scm: ScmClient, inv: Inventory, at: PrismaAt, flow: Flow, view: Any = N
         return StepResult([hop(Status.UNKNOWN, "can't tell which Prisma Access folder applies")], flow,
                           outcome=Outcome.INCOMPLETE, reason="Prisma Access folder unknown")
 
+    if len(tied) > 1 and not dst_loc:  # never silently pick one (like ECMP)
+        names = ", ".join(sc.name for sc in tied)
+        details.append(f"service connections {names} all route {flow.dst} at /{ipaddress.ip_network(best).prefixlen}")
+        return StepResult([hop(Status.UNKNOWN, f"{flow.dst} matches several service connections equally: {names}")],
+                          flow, outcome=Outcome.INCOMPLETE,
+                          reason=f"Prisma Access: service connections {names} tie for {flow.dst}; norn will not pick one")
+    if not dst_loc and not sc_match and not inv.outside_known_networks(flow.dst):
+        return StepResult([hop(Status.UNKNOWN, f"no service-connection route for {flow.dst}, which is not a public "
+                               "address / is a known internal network; Prisma Access routing is not read (G8)")],
+                          flow, outcome=Outcome.INCOMPLETE,
+                          reason=f"Prisma Access: no service-connection route for {flow.dst}, so norn can't tell "
+                                 "where it goes")
+
     rules = scm.security_rules(folder)
+    if not rules:
+        return StepResult([hop(Status.UNKNOWN, f"SCM returned no security rules for folder {folder}")], flow,
+                          outcome=Outcome.INCOMPLETE,
+                          reason=f"SCM returned no security rules for folder {folder}; check the folder name in the inventory")
     result = evaluate_rules(rules, Resolver(scm, folder), flow, from_zone, to_zone)
     zones = f"{from_zone} -> {to_zone}"
     if result.uncertain:

@@ -79,7 +79,14 @@ and `--query` (JMESPath) accepted anywhere on the line.
    `--timeout`); every new request path must call `deadline.check()` before it sends (it also raises `Cancelled`
    when the user cancels from the web UI or Ctrl-C; that ends INCOMPLETE "cancelled by user" with the hops so far). A trace with any UNKNOWN hop never ends
    REACHABLE or EXITED: the engine downgrades it to INCOMPLETE (exit 4). A next hop that is not in the inventory ends EXITED only if it is a global
-   address outside every inventory network; an internal or unparseable one is an UNKNOWN `next-hop` hop (D19). Any driver or egress-resolution exception becomes an UNKNOWN hop
+   address outside every inventory network; an internal or unparseable one is an UNKNOWN `next-hop` hop (D19). EXITED also
+   needs the flow's destination to be outside every known network (`Inventory.outside_known_networks`), at every exit: a
+   public next hop, an AWS internet gateway (which also needs the source to have a public IP or EIP, else BLOCK), a VGW/VPN
+   exit with no link, Prisma Access with no service-connection route; a declared `external` link is EXITED unless the
+   destination is in an inventory network (D24). A failed read is never an empty answer (AWS prefix lists, SCM pages without
+   a `data` list, an empty SCM rulebase): UNKNOWN. The return flow carries `Flow.reply`: stateless filters (IOS `established`,
+   ICMP echo-reply in ACLs and NACLs) match it as a reply. A return trace that EXITED is symmetry UNKNOWN (exit 4). An AWS
+   security-group reference outside one VPC or a crossed active peering is UNKNOWN. Any driver or egress-resolution exception becomes an UNKNOWN hop
    (hops so far are kept). Parser failures raise `DeviceError`; they never mean "no rows".
 4. **Credentials come from environment variables only.** The inventory names the variables
    (`*_env` keys) and never holds secrets. Never print credential values, including in

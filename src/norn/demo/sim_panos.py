@@ -90,7 +90,10 @@ class Firewall:
                 continue
             if q.get("to") and "any" not in r["to"] and q["to"] not in r["to"]:
                 continue
-            if not _in_any(q.get("source"), r["source"]) or not _in_any(q.get("destination"), r["destination"]):
+            dst_hit = _in_any(q.get("destination"), r["destination"])
+            if r.get("negate_destination"):  # PAN-OS "negate destination": everything except the listed addresses
+                dst_hit = not dst_hit
+            if not _in_any(q.get("source"), r["source"]) or not dst_hit:
                 continue
             apps = r.get("application", ["any"])
             if app and "any" not in apps and app not in apps:
