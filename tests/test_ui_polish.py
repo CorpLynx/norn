@@ -3,6 +3,7 @@
 Nothing here runs a browser. Where node is installed, a few pure helpers are executed in a bare JS context.
 """
 
+import html as html_lib
 import json
 import re
 import shutil
@@ -306,3 +307,82 @@ def test_path_map_fit_rules():
     assert out["narrow"] == [1500, 225]               # readable floor (0.75), scrolls
     assert out["tall"] == [2000, 300]                 # must scroll anyway: grow to actual size to use the height
     assert out["hidden"] == [None, None]              # a hidden panel is left alone
+
+
+# ---- canvas readability (2026-12-03 review) ---------------------------------------------------------
+def _canvas_helpers(script):
+    return "\n".join([
+        re.search(r"^function linkKey.*$", script, re.M).group(0),
+        _slice(script, "const CLEAR = ", "// a straight line or a quadratic curve"),
+        re.search(r"^const pathD = .*$", script, re.M).group(0),
+        _slice(script, "const GFONT = ", "function renderTopology"),
+    ])
+
+
+@pytest.mark.skipif(not NODE, reason="node not installed")
+def test_a_link_over_an_unrelated_device_bends_round_it():
+    script = _script(APP_HTML)
+    src = "\n".join([
+        re.search(r"^const esc = .*$", script, re.M).group(0), _canvas_helpers(script),
+        "const N = [{id:'a', x:0, y:0}, {id:'b', x:600, y:0}, {id:'mid', x:300, y:10}, {id:'c', x:0, y:300}, {id:'d', x:600, y:300}];",
+        "const S = {topo:{nodes:N}, nodes:Object.fromEntries(N.map(n => [n.id, n])), bend:{}};",
+        "const c = bendOf('a', 'b'), c2 = bendOf('b', 'a'), straight = bendOf('c', 'd');",
+        "const pts = Array.from({length: 33}, (_, i) => qpt([0, 0], c, [600, 0], i / 32));",
+        "const gap = Math.min(...pts.map(p => Math.hypot(p[0] - 300, p[1] - 10)));",
+        "console.log(JSON.stringify({c, same: JSON.stringify(c) === JSON.stringify(c2), straight, gap, d: pathD([0, 0], [600, 0], c)}));",
+    ])
+    out = _run_node(src)
+    assert out["straight"] is None                   # nothing in the way: a plain line
+    assert out["c"] and out["same"]                  # one curve, whichever way the edge is walked
+    assert out["c"][1] < 0                           # bows away from the device below the line
+    assert out["gap"] >= 40 and out["d"].startswith("M0 0Q")
+
+
+@pytest.mark.skipif(not NODE, reason="node not installed")
+def test_box_titles_fit_their_box_and_keep_the_whole_name_as_a_tooltip():
+    script = _script(APP_HTML)
+    src = "\n".join([
+        re.search(r"^const esc = .*$", script, re.M).group(0), _canvas_helpers(script),
+        f"const long = {json.dumps('netlab-shared-services-' + EVIL + '-workloads · 10.30.0.0/16')};",
+        "const g = {label: long, w: 300}, short = {label: 'VPC prod 10.20.0.0/16', w: 300};",
+        "console.log(JSON.stringify({cut: groupTitle(g, 'vpc', 10, 20, '#000', '#fff'), whole: groupTitle(short, 'vpc', 10, 20, '#000', '#fff')}));",
+    ])
+    out = _run_node(src)
+    shown = re.sub(r"<title>.*?</title>", "", out["cut"])
+    assert "…" in shown and "<title>" in out["cut"] and "<img" not in out["cut"] and "&lt;img" in out["cut"]
+    assert len(html_lib.unescape(re.sub(r"<[^>]+>", "", shown))) <= (300 - 28) // (12 * 0.6) + 1   # fits at the smallest title size
+    assert "<title>" not in out["whole"] and "VPC prod 10.20.0.0/16" in out["whole"]
+    fmax = float(re.search(r"--fmax:([\d.]+)px", out["whole"]).group(1))
+    assert 12 <= fmax <= 300                          # the CSS cap that keeps a growing title inside its box
+    assert re.search(r"\.glbl\.k-vpc\{font-size:min\(var\(--fmax", APP_HTML)
+
+
+def test_group_titles_are_drawn_above_the_links():
+    script = _script(APP_HTML)
+    render = _slice(script, "function renderTopology", "function nodeEl")
+    assert render.index('<g id="gtitles">') < render.index('<g id="ov">')   # above links, below the trace and the devices
+    assert '<g class="group"><rect' in render and "titles += groupTitle(" in render
+
+
+def test_form_placeholders_describe_the_value_instead_of_showing_a_demo_address():
+    for fid in ("f-src", "f-dst", "f-port", "f-app", "f-user"):
+        tag = re.search(rf'<input id="{fid}"[^>]*>', APP_HTML).group(0)
+        ph = re.search(r'placeholder="([^"]*)"', tag).group(1)
+        assert not re.search(r"\d+\.\d+\.\d+\.\d+", ph) and ph not in ("ssl", "alice", "443"), (fid, ph)
+
+
+def test_device_tab_follows_the_current_hop_until_a_device_is_clicked():
+    script = _script(APP_HTML)
+    assert "function pickStep(i){ stop(); clearSel();" in script        # picking a step goes back to following the hop
+    dev = _slice(script, "function renderDevice", "/* ===== L.")
+    assert "S.nodes[S.sel || hopNodeId()]" in dev and "is not a device on the map" in dev
+    assert 'S.tab === "device" && !S.sel && hopNodeId() !== S.devShown' in _slice(script, "function goto", "const PM_MIN_SCALE")
+    assert "S.devShown === n.id" in _slice(script, "function bindConsole", "function renderDevice")   # console output still lands
+
+
+def test_canvas_hint_goes_once_a_trace_starts_and_opening_the_inspector_keeps_the_path():
+    script = _script(APP_HTML)
+    assert "hideHint()" in _slice(script, "function liveStart", "function liveSource")
+    assert "hideHint()" in _slice(script, "function loadEntry", "function renderSummary")
+    ins = _slice(script, "function setInspector", "function showInspector")
+    assert "pathInView()" in ins and "focusPath(true)" in ins

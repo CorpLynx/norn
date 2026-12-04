@@ -42,6 +42,10 @@ calls that already existed (VPCs, subnets, ENIs, security groups, route tables, 
 - **Hop to node.** `web/topology.py` maps AWS hops by structured fields only: an ENI/source/security-group hop to its instance
   (or inventory device), `nat-gateway`/`internet-gateway`/endpoint/`nlb`/`target-group`/`tgw` hops to their node, otherwise the
   VPC router node. A host address claimed by two nodes is never attributed to either.
+- **Layout (2026-12-03).** The Internet node has its own row above the accounts, centred over the internet gateways (at the far
+  right its links crossed every account). An account's default VPC does not draw its empty subnets; its meta line counts them
+  ("6 empty subnets not drawn"). Subnets with hosts, and every subnet of a non-default VPC, are always drawn. The UI bends any
+  link (and trace segment) whose straight line would run over an unrelated device, so a line never reads as a path through it.
 
 ## D21. PrivateLink and Network Load Balancers are followed to the real target (2026-11-15)
 A flow to an interface endpoint ENI or an NLB node ENI used to end "delivered to the ENI". It now continues: endpoint ->

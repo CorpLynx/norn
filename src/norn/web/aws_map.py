@@ -32,6 +32,7 @@ NODE_CAP = 400  # about this many nodes are drawn; the rest of a crowded subnet 
 CELL_W, CELL_H = 140, 112  # one node cell (tile, name and a sub line)
 PAD, HEAD = 16, 48  # box padding and header height
 GAP = 18
+INET_ROW = 130  # height of the row above the accounts that holds the Internet node
 SUBNET_COLS = 3
 SUBNETS_PER_ROW = 2
 
@@ -702,7 +703,9 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
     # -- groups and positions, bottom up
     groups: list[dict[str, Any]] = []
     cursor_x = 30
-    top_y = 30
+    # The Internet node gets a row of its own above the accounts, centred over the internet gateways, so its links rise
+    # out of each VPC instead of crossing every account to a node at the far right.
+    top_y = 30 + (INET_ROW if "internet" in b.nodes else 0)
     acct_layout: list[dict[str, Any]] = []
     tgw_owner_acct = {}
     for tid, tn in b.tgw_nodes.items():
@@ -743,6 +746,9 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
         for vid in b.vpc_of_acct.get(a.account_id, []):
             v = b.vpcs[vid]
             subs = sorted((b.subs[s] for s in v["subnets"]), key=lambda s: (s.cidr, s.sid))
+            if v["default"]:  # an account's default VPC: its empty per-AZ subnets are only clutter; the VPC line counts them
+                v["empty_subnets"] = len([s for s in subs if not s.nodes])
+                subs = [s for s in subs if s.nodes]
             strip = list(b.vpc_strip.get(vid, []))
             sub_boxes = []
             for s in subs:
@@ -786,8 +792,11 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
             vgid = f"g-vpc-{v['id']}"
             cidr = ", ".join(v["cidrs"][:2]) + (f" +{len(v['cidrs']) - 2}" if len(v["cidrs"]) > 2 else "")
             vname = v["name"] or ("default VPC" if v["default"] else "")
-            groups.append({"id": vgid, "label": _titled(vname, cidr, 52) if vname else f"{_short(v['id'], 22)} · {cidr}",
-                           "meta": f"{v['id']} · {v['region']}" + (" · default VPC" if v["default"] and v["name"] else ""), "kind": "vpc",
+            label = _titled(vname, cidr, 52) if vname else f"{_short(v['id'], 22)} · {cidr}"
+            empty = v.get("empty_subnets", 0)
+            meta = [v["region"]] if label.startswith(v["id"]) else [v["id"], v["region"]]  # the title already names an unnamed VPC
+            meta += (["default VPC"] if v["default"] and v["name"] else []) + ([f"{empty} empty subnets not drawn"] if empty else [])
+            groups.append({"id": vgid, "label": label, "meta": " · ".join(meta), "kind": "vpc",
                            "parent": gid, "x": vx, "y": y, "w": w - 2 * PAD, "h": vh})
             for n in strip:
                 n["group"] = vgid
@@ -813,8 +822,8 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
     nodes = list(b.nodes.values())
     if "internet" in b.nodes:
         inet = b.nodes["internet"]
-        inet["x"], inet["y"] = round(width + 100), top_y + 120
-        width += 260
+        gws = [b.nodes[g]["x"] for g in b.igws if "x" in b.nodes.get(g, {})]
+        inet["x"], inet["y"] = round(sum(gws) / len(gws) if gws else width / 2), 30 + INET_ROW // 2
     # nodes that were never placed (e.g. a TGW whose owner account is not in the inventory) go in a column at the right
     spare = [n for n in nodes if "x" not in n]
     for i, n in enumerate(spare):

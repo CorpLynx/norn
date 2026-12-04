@@ -73,6 +73,34 @@ def test_infrastructure_nodes_and_links(inv: Any) -> None:
     assert "TCP:443" in nlb_detail and "tools-tg" in nlb_detail and "healthy" in nlb_detail
 
 
+def test_internet_sits_above_the_accounts_over_its_gateways(inv: Any) -> None:
+    t = aws_map.build_aws_map(inv)
+    nodes = {n["id"]: n for n in t["nodes"]}
+    inet, igws = nodes["internet"], by_kind(t, "igw")
+    accounts = [g for g in t["groups"] if g["kind"] == "aws"]
+    assert all(inet["y"] + 40 < g["y"] for g in accounts)  # its own row, above every account box
+    assert min(g["x"] for g in accounts) <= inet["x"] <= max(g["x"] + g["w"] for g in accounts)  # not off to the right
+    assert inet["x"] == round(sum(n["x"] for n in igws) / len(igws))
+
+
+def test_default_vpc_folds_its_empty_subnets_and_unnamed_vpcs_do_not_repeat_the_id(inv: Any, model: dict[str, Any]) -> None:
+    owner = model["vpcs"][0]["OwnerId"]
+    model["vpcs"].append({"VpcId": "vpc-0000000000000dead", "CidrBlock": "172.31.0.0/16", "OwnerId": owner, "State": "available",
+                          "IsDefault": True})
+    for k, az in enumerate("abcdef"):
+        model["subnets"].append({"SubnetId": f"subnet-00000000000000d{k}", "VpcId": "vpc-0000000000000dead",
+                                 "CidrBlock": f"172.31.{16 * k}.0/20", "AvailabilityZone": f"us-east-1{az}", "OwnerId": owner})
+    t = aws_map.build_aws_map(inv)
+    g = {x["id"]: x for x in t["groups"]}
+    dflt = g["g-vpc-vpc-0000000000000dead"]
+    assert dflt["label"].startswith("default VPC") and "6 empty subnets not drawn" in dflt["meta"]
+    assert not any(x.get("parent") == dflt["id"] for x in t["groups"])  # no empty subnet boxes
+    assert "vpc-router-vpc-0000000000000dead" in {n["id"] for n in t["nodes"]}  # its router is still drawn
+    for x in t["groups"]:
+        if x["kind"] == "vpc" and x["label"].startswith("vpc-"):
+            assert x["label"].split(" ")[0] not in x["meta"], x  # the id is in the title once, not again in the meta line
+
+
 def test_instance_names_come_from_describe_instances_and_sgs_show(inv: Any, model: dict[str, Any]) -> None:
     for r in model["instances"]:
         for i in r["Instances"]:
