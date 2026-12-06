@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = [
     "boto3>=1.34,<2",
     "click>=8.1,<9",
-    "defusedxml>=0.7,<1",
+    "defusedxml>=0.7.1,<1",
     "jmespath>=1.0,<2",
     "netmiko>=4.3,<5",
     "ntc-templates>=4.0,<10",
