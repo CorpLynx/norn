@@ -15,7 +15,7 @@ dependencies = [
     "jmespath>=1.0,<2",
     "netmiko>=4.3,<5",
     "ntc-templates>=4.0,<10",
-    "pyyaml>=6.0,<7",
+    "pyyaml>=6.0.4,<7",
     "requests>=2.31,<3",
     "rich>=13.0,<16",
 ]
