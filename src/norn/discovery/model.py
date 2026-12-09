@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Union
 
 ORIGINS = ("declared", "learned", "inferred")
-LINK_KINDS = ("ipsec", "gre", "aws-vpn", "prisma", "unknown")
+LINK_KINDS = ("ipsec", "gre", "aws-vpn", "prisma", "directconnect", "unknown")
 OPER = ("up", "down", "unknown")
 
 TEXT_CAP = 128  # characters kept from any device-supplied name
@@ -56,6 +56,22 @@ def join_ip(value: object) -> str | None:
     except ValueError:
         return None
     if ip.version != 4 or any(ip in net for net in _NEVER_KEYS):
+        return None
+    return str(ip)
+
+
+def dx_ip(value: object) -> str | None:
+    """Canonical IPv4 host address of a Direct Connect virtual interface or router address (`169.254.50.2/30` or a
+    bare address), or None. Unlike `join_ip` link-local addresses are kept: Direct Connect BGP sessions run on them
+    (169.254.0.0/16), and the join compares a virtual interface address with a router's own address, nothing else.
+    Unspecified, loopback, multicast and IPv6 are still refused."""
+    if not isinstance(value, str):
+        return None
+    try:
+        ip = ipaddress.ip_address(value.strip().split("/")[0])
+    except ValueError:
+        return None
+    if ip.version != 4 or ip.is_unspecified or ip.is_loopback or ip.is_multicast or ip == ipaddress.ip_address("255.255.255.255"):
         return None
     return str(ip)
 
@@ -138,6 +154,43 @@ class AwsVpn:
 
 
 @dataclass(frozen=True)
+class AwsDxVif:
+    """One Direct Connect virtual interface (IPv4). `dxgw_id` is the Direct Connect gateway it is attached to (a transit
+    or private VIF on a gateway), `vgw_id` the virtual private gateway of a private VIF without one."""
+    account: str
+    region: str
+    vif_id: str
+    name: str
+    vif_type: str
+    customer_ip: str  # the customer router's address on the VIF (the /30 is dropped)
+    amazon_ip: str    # the AWS side: the BGP neighbour the router must have
+    dxgw_id: str | None
+    vgw_id: str | None
+    oper: str
+    prov: Provenance
+
+
+@dataclass(frozen=True)
+class AwsDxAttachment:
+    """A Direct Connect gateway's Transit Gateway attachment (`ResourceType: direct-connect-gateway`)."""
+    dxgw_id: str
+    tgw_attachment: str
+    account: str  # the account that owns the Transit Gateway when it is a known account, else the one that saw it
+    region: str
+    prov: Provenance
+
+
+@dataclass(frozen=True)
+class RouterDx:
+    """What a router or firewall says about Direct Connect: every address on its interfaces (link-local kept) and, when
+    it could be asked, its BGP neighbours as (address, oper). `bgp` None means this platform's neighbours were not read."""
+    device: str
+    interfaces: tuple[tuple[str, str], ...]  # (interface, ip)
+    bgp: tuple[tuple[str, str], ...] | None
+    prov: Provenance
+
+
+@dataclass(frozen=True)
 class PrismaTunnel:
     """One Prisma Access service connection or remote network."""
     name: str
@@ -178,7 +231,8 @@ class Unanswered:
     prov: Provenance
 
 
-Observation = Union[TunnelEnd, AwsVpn, PrismaTunnel, ManagedFirewall, InterfaceAddr, Unanswered]
+Observation = Union[TunnelEnd, AwsVpn, AwsDxVif, AwsDxAttachment, RouterDx, PrismaTunnel, ManagedFirewall, InterfaceAddr,
+                    Unanswered]
 
 
 @dataclass(frozen=True)

@@ -16,7 +16,7 @@ from norn.discovery.policy import CrawlLimits
 from norn.drivers.cisco_iosxe import CiscoClient
 from norn.errors import Deadline, DeviceError, ReadOnlyViolation
 from norn.inventory import Device
-from norn.readonly import check_cisco_discovery_command, check_panos_discovery_request
+from norn.readonly import check_cisco_command, check_cisco_discovery_command, check_panos_discovery_request
 
 
 class Budget:
@@ -46,12 +46,20 @@ class Budget:
 
 
 class DiscoveryCiscoClient(CiscoClient):
-    def __init__(self, device: Device, budget: Budget, deadline: Deadline | None = None) -> None:
+    """`trace_commands`: exact commands this client may also send although they are only on the TRACE allowlist (Direct
+    Connect reads `show ip bgp summary` with it, docs/autodiscovery-spec.md 6.6). Each is still checked against
+    `check_cisco_command`, and everything else against the discovery allowlist."""
+
+    def __init__(self, device: Device, budget: Budget, deadline: Deadline | None = None, *,
+                 trace_commands: tuple[str, ...] = ()) -> None:
         super().__init__(device)
         self.budget = budget
         self.deadline = deadline
+        self.trace_commands = trace_commands
 
     def _check_command(self, command: str) -> str:
+        if command in self.trace_commands:
+            return check_cisco_command(command)
         return check_cisco_discovery_command(command)
 
     def show(self, command: str) -> str:

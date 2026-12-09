@@ -157,7 +157,7 @@ class Link:
     b: LinkEnd
     # Learned-link fields (docs/discovery-spec.md 7.2). The defaults are what a YAML link has always meant.
     origin: str = "declared"  # declared | learned | inferred
-    kind: str = "unknown"     # ipsec | gre | aws-vpn | prisma | unknown
+    kind: str = "unknown"     # ipsec | gre | aws-vpn | prisma | directconnect | unknown
     oper: str = "unknown"     # up | down | unknown
     id: str = ""
     provenance: tuple[Provenance, ...] = ()

@@ -22,7 +22,7 @@ class Planned:
 
 
 def plan(inv: Inventory, *, scope: str = "all", devices: tuple[str, ...] = (), aws: bool = True,
-         prisma: bool = True) -> list[Planned]:
+         prisma: bool = True, directconnect: bool = False) -> list[Planned]:
     if scope not in SCOPES:
         raise ValueError(f"scope must be one of {', '.join(SCOPES)}")
     for name in devices:
@@ -38,6 +38,13 @@ def plan(inv: Inventory, *, scope: str = "all", devices: tuple[str, ...] = (), a
                     out += [Planned(subject, "A1", "ec2:DescribeVpnConnections"),
                             Planned(subject, "A2", "ec2:DescribeCustomerGateways"),
                             Planned(subject, "-", "ec2:DescribeTransitGatewayAttachments resource-type=vpn")]
+                    if not directconnect:
+                        continue
+                    dx = f"aws-dx:{acct.name}/{region}"  # Direct Connect (spec 6.6): a subject of its own
+                    out += [Planned(dx, "G7", "directconnect:DescribeVirtualInterfaces"),
+                            Planned(dx, "G8", "directconnect:DescribeDirectConnectGateways"),
+                            Planned(dx, "G9", "directconnect:DescribeDirectConnectGatewayAttachments"),
+                            Planned(dx, "-", "ec2:DescribeTransitGatewayAttachments resource-type=direct-connect-gateway")]
         if prisma and inv.prisma:
             out += [Planned("scm", gid, f"GET {path}") for gid, path in
                     (("D2", SERVICE_CONNECTIONS), ("D3", REMOTE_NETWORKS), ("D5", IPSEC_TUNNELS), ("D4", IKE_GATEWAYS))]
@@ -49,6 +56,9 @@ def plan(inv: Inventory, *, scope: str = "all", devices: tuple[str, ...] = (), a
                 out += [Planned(dev.name, "B3", "show ip interface brief"),
                         Planned(dev.name, "B6", "show interfaces Tunnel<n> (each tunnel in the brief)"),
                         Planned(dev.name, "B7", "show crypto session")]
+                if directconnect and dev.platform == "cisco_iosxe":
+                    out.append(Planned(dev.name, "-", "show ip bgp summary (trace allowlist; only when a Direct Connect "
+                                                      "virtual interface was found)"))
             elif dev.platform == "panos":
                 via = f" target={dev.serial}" if dev.via == "panorama" else ""
                 out += [Planned(dev.name, "C2", f"<show><interface>all</interface></show>{via}"),

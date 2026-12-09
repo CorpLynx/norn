@@ -195,9 +195,9 @@ class SimConnection:
 
     def _bgp_summary(self) -> str:
         routes = self._bgp_routes()
-        if not routes:
+        if not routes and not self.dev.get("bgp_neighbors"):
             return "% BGP not active\n"
-        neighbors: dict[str, tuple[str, int]] = {}
+        neighbors: dict[str, tuple[str, int]] = {nh: (asn, 0) for nh, asn in self.dev.get("bgp_neighbors", ())}
         for _p, nh, src in routes:
             asn, count = neighbors.get(nh, (src.split()[1], 0))
             neighbors[nh] = (asn, count + 1)

@@ -166,12 +166,36 @@ class Backend:
         if op == "describe_customer_gateways":
             return {"CustomerGateways": _apply(self._owned("customer_gateways", account), params, "CustomerGatewayId",
                                                "CustomerGatewayIds")}
+        if op in ("describe_virtual_interfaces", "describe_direct_connect_gateways",
+                  "describe_direct_connect_gateway_attachments"):
+            return self._direct_connect(account, op, params)
         if op in _EMPTY:
             ids = next((v for k, v in params.items() if k.endswith("Ids")), None)
             if ids:
                 raise SimAwsError(f"InvalidID.NotFound: {', '.join(ids)}")
             return _EMPTY[op]
         raise SimAwsError(f"{op} is not simulated in the demo lab")
+
+    def _direct_connect(self, account: str, op: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Direct Connect, as the API answers it (BGP keys included): an account sees its own interfaces and gateways;
+        gateway attachments are listed for a gateway or an interface the account owns."""
+        m = self.m
+        if op == "describe_virtual_interfaces":
+            rows = [v for v in m["dx_virtual_interfaces"] if v["ownerAccount"] == account
+                    and (not params.get("virtualInterfaceId") or v["virtualInterfaceId"] == params["virtualInterfaceId"])]
+            return {"virtualInterfaces": copy.deepcopy(rows)}
+        if op == "describe_direct_connect_gateways":
+            rows = [g for g in m["dx_gateways"] if g["ownerAccount"] == account
+                    and (not params.get("directConnectGatewayId")
+                         or g["directConnectGatewayId"] == params["directConnectGatewayId"])]
+            return {"directConnectGateways": copy.deepcopy(rows)}
+        rows = [a for a in m["dx_gateway_attachments"] if a["virtualInterfaceOwnerAccount"] == account
+                or any(g["ownerAccount"] == account and g["directConnectGatewayId"] == a["directConnectGatewayId"]
+                       for g in m["dx_gateways"])]
+        rows = [a for a in rows if (not params.get("directConnectGatewayId")
+                                    or a["directConnectGatewayId"] == params["directConnectGatewayId"])
+                and (not params.get("virtualInterfaceId") or a["virtualInterfaceId"] == params["virtualInterfaceId"])]
+        return {"directConnectGatewayAttachments": copy.deepcopy(rows)}
 
     def _endpoint_services(self, params: dict[str, Any]) -> dict[str, Any]:
         details = self.m["endpoint_services"]
@@ -258,6 +282,8 @@ _EMPTY = {
     "describe_load_balancers": {"LoadBalancers": []}, "describe_listeners": {"Listeners": []},
     "describe_target_groups": {"TargetGroups": []},
     "describe_vpn_connections": {"VpnConnections": []}, "describe_customer_gateways": {"CustomerGateways": []},
+    "describe_virtual_interfaces": {"virtualInterfaces": []}, "describe_direct_connect_gateways": {"directConnectGateways": []},
+    "describe_direct_connect_gateway_attachments": {"directConnectGatewayAttachments": []},
 }
 
 

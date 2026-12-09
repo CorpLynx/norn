@@ -81,8 +81,10 @@ CISCO: dict[str, dict[str, Any]] = {
             {"name": "GigabitEthernet2", "ip": "10.2.10.2/24", "desc": "DIST users"},
             {"name": "GigabitEthernet3", "ip": "10.2.20.2/24", "desc": "DIST servers"},
             {"name": "GigabitEthernet5", "ip": "10.0.9.2/30", "desc": "to core-rtr1 GigabitEthernet1"},
+            {"name": "GigabitEthernet6", "ip": "169.254.50.2/30", "desc": "AWS Direct Connect transit VIF"},
             {"name": "Loopback0", "ip": "10.255.0.2/32", "desc": "router-id"},
         ],
+        "bgp_neighbors": [("169.254.50.1", "64512")],  # in `show ip bgp summary` (no route comes from it)
         "routes": [("0.0.0.0/0", "10.0.9.1", "GigabitEthernet5", "static")],
         "arp": {},
         "acls": {},
@@ -244,6 +246,13 @@ ATT_VPN, ATT_INSP = rid("tgw-attach", "vpn-dc1"), rid("tgw-attach", "inspection"
 VPN_DC1, CGW_DC1 = rid("vpn", "dc1"), rid("cgw", "dc1")
 VPN_DC1_OUTSIDE = ("192.0.2.10", "192.0.2.11")  # AWS side of the two tunnels (documentation range)
 ATT_PROD, ATT_SHARED = rid("tgw-attach", "prod"), rid("tgw-attach", "shared")
+# Direct Connect (auto-discovery AD5): a transit VIF in the network account, on a DX gateway attached to the TGW. The
+# attachment has no TGW route table association and no propagation, so no preset's routing changes. dist-rtr2 (the router
+# discovery learns) has the customer end: GigabitEthernet6 169.254.50.2/30 and a BGP neighbour 169.254.50.1.
+DXGW, VIF_DX = "6c1a7d2e-3b4f-4a59-8e70-2f9d1c0b5a43", "dxvif-labtrans"
+ATT_DX = rid("tgw-attach", "dxgw-lab")
+DX_CUSTOMER, DX_AMAZON = "169.254.50.2/30", "169.254.50.1/30"
+DX_SENTINEL = "DEMO-BGP-SENTINEL-dx"  # the keep-list must drop every copy of it
 VPC_INSP, VPC_PROD, VPC_SHARED = rid("vpc", "inspection"), rid("vpc", "prod"), rid("vpc", "shared")
 IGW_INSP = rid("igw", "inspection")
 NAT_INSP = rid("nat", "inspection")
@@ -451,6 +460,8 @@ def _aws_model() -> dict[str, Any]:
         att(ATT_INSP, "vpc", VPC_INSP, ACCT_NET, TGW_RT_INSPECTION),
         att(ATT_PROD, "vpc", VPC_PROD, ACCT_PROD, TGW_RT_SPOKES),
         att(ATT_SHARED, "vpc", VPC_SHARED, ACCT_SHARED, TGW_RT_SPOKES),
+        {"TransitGatewayAttachmentId": ATT_DX, "TransitGatewayId": TGW, "TransitGatewayOwnerId": ACCT_NET,
+         "ResourceOwnerId": ACCT_NET, "ResourceType": "direct-connect-gateway", "ResourceId": DXGW, "State": "available"},
     ]
 
     def vpc_att(att_id: str, vpc: str, owner: str, sub: str, appliance: bool = False) -> dict[str, Any]:
@@ -515,6 +526,22 @@ def _aws_model() -> dict[str, Any]:
         }],
         "customer_gateways": [{"CustomerGatewayId": CGW_DC1, "IpAddress": "203.0.113.2", "State": "available",
                                "Type": "ipsec.1", "BgpAsn": "65001", "OwnerId": ACCT_NET}],
+        # Direct Connect (answers as the API gives them, BGP keys included: the AwsEnv keep-list must cut them).
+        "dx_virtual_interfaces": [{
+            "ownerAccount": ACCT_NET, "virtualInterfaceId": VIF_DX, "location": "EqDC2", "connectionId": "dxcon-labcon01",
+            "virtualInterfaceType": "transit", "virtualInterfaceName": "dc1-transit", "vlan": 101, "asn": 65001,
+            "amazonSideAsn": 64512, "authKey": DX_SENTINEL, "amazonAddress": DX_AMAZON, "customerAddress": DX_CUSTOMER,
+            "addressFamily": "ipv4", "virtualInterfaceState": "available", "directConnectGatewayId": DXGW,
+            "customerRouterConfig": f"router bgp 65001\n neighbor 169.254.50.1 password {DX_SENTINEL}\n",
+            "mtu": 8500, "jumboFrameCapable": True, "awsDeviceV2": "EqDC2-lab", "region": REGION, "tags": [],
+            "bgpPeers": [{"bgpPeerId": "dxpeer-labpeer01", "asn": 65001, "authKey": DX_SENTINEL, "addressFamily": "ipv4",
+                          "amazonAddress": DX_AMAZON, "customerAddress": DX_CUSTOMER, "bgpPeerState": "available",
+                          "bgpStatus": "up", "awsDeviceV2": "EqDC2-lab"}]}],
+        "dx_gateways": [{"directConnectGatewayId": DXGW, "directConnectGatewayName": "lab-dxgw", "amazonSideAsn": 64513,
+                         "ownerAccount": ACCT_NET, "directConnectGatewayState": "available"}],
+        "dx_gateway_attachments": [{"directConnectGatewayId": DXGW, "virtualInterfaceId": VIF_DX,
+                                    "virtualInterfaceRegion": REGION, "virtualInterfaceOwnerAccount": ACCT_NET,
+                                    "attachmentState": "attached", "attachmentType": "TransitVirtualInterface"}],
     }
 
 

@@ -11,8 +11,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 from norn.discovery.links import end_key, make_id, node_of
-from norn.discovery.model import (AwsVpn, Candidate, InterfaceAddr, Observation, PrismaTunnel, Provenance,
-                                      TunnelEnd, join_ip, normalise_interface)
+from norn.discovery.model import (AwsDxAttachment, AwsDxVif, AwsVpn, Candidate, InterfaceAddr, Observation, PrismaTunnel,
+                                      Provenance, RouterDx, TunnelEnd, join_ip, normalise_interface)
 from norn.inventory import Inventory, Link, LinkEnd
 
 
@@ -168,9 +168,57 @@ def join(observations: Iterable[Observation], inv: Inventory) -> JoinResult:
         elif not owner:
             candidates[(t.device, pe)] = Candidate(t.device, pe, f"tunnel peer of {t.interface}, not in inventory")
 
+    _direct_connect(obs, inv, b)
+
     links = _mark_conflicts(list(b.links.values()), inv)
     return JoinResult(links=sorted(links, key=lambda lk: lk.id),
                       candidates=sorted(candidates.values(), key=lambda c: (c.seen_by, c.address)))
+
+
+def _dx_far_end(vif: AwsDxVif, gateways: list[AwsDxAttachment]) -> LinkEnd | None:
+    """The far end of a virtual interface: the Transit Gateway attachment of its Direct Connect gateway (exactly one,
+    else none: never pick), or the virtual private gateway of a private interface."""
+    if vif.dxgw_id:
+        found = {g.tgw_attachment: g for g in gateways if g.dxgw_id == vif.dxgw_id}
+        if len(found) != 1:
+            return None
+        g = next(iter(found.values()))
+        return LinkEnd(aws_tgw_attachment=g.tgw_attachment, aws_account=g.account, aws_region=g.region)
+    if vif.vgw_id:
+        return LinkEnd(aws_vgw=vif.vgw_id, aws_account=vif.account, aws_region=vif.region)
+    return None
+
+
+def _direct_connect(obs: list[Observation], inv: Inventory, b: _Builder) -> None:
+    """Direct Connect (docs/autodiscovery-spec.md 6.6). A virtual interface's customer address on a router's interface
+    AND a BGP neighbour at the virtual interface's Amazon address on that router: `learned`. Only one of the two (or a
+    platform whose neighbours were not read): `inferred`, which never forwards a trace. A virtual interface with no
+    single far end, or with no router that matches either way, gives no link (a link-local address cannot be a candidate)."""
+    vifs = [o for o in obs if isinstance(o, AwsDxVif)]
+    gateways = [o for o in obs if isinstance(o, AwsDxAttachment)]
+    routers = [o for o in obs if isinstance(o, RouterDx) and o.device in inv.devices]
+    for vif in sorted(vifs, key=lambda v: (v.account, v.region, v.vif_id)):
+        far = _dx_far_end(vif, gateways)
+        if far is None:
+            continue
+        addr: dict[str, tuple[RouterDx, str]] = {}
+        bgp: dict[str, tuple[RouterDx, str]] = {}
+        for r in routers:
+            hit = next((i for i, ip in r.interfaces if ip == vif.customer_ip), None)
+            if hit is not None:
+                addr[r.device] = (r, hit)
+            state = dict(r.bgp or ()).get(vif.amazon_ip)
+            if state is not None:
+                bgp[r.device] = (r, state)
+        for device in sorted(set(addr) | set(bgp)):
+            both = device in addr and device in bgp
+            router = (addr.get(device) or bgp[device])[0]
+            interface = addr[device][1] if device in addr else None
+            dev = inv.devices.get(device)
+            near = LinkEnd(device=device, interface=normalise_interface(interface, dev.platform if dev else None)
+                           if interface else None)
+            oper = _oper(vif.oper, bgp[device][1]) if device in bgp else vif.oper
+            b.add("directconnect", "learned" if both else "inferred", near, far, oper, (router.prov, vif.prov))
 
 
 def _platform(inv: Inventory, end: LinkEnd) -> str | None:
