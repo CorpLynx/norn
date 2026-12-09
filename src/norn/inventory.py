@@ -90,6 +90,9 @@ class Device:
     secret_env: str | None = None
     api_key_env: str | None = None
     aws: AwsDeviceInfo | None = None
+    # Cisco: the host keys auto-discovery pinned on first use (D29), checked IN ADDITION to known_hosts. Set only by the
+    # effective inventory when `discovery.cisco.host_keys: pin_on_first_use`; a trace reads the file, never writes it.
+    pinned_keys: str | None = None
 
 
 @dataclass

@@ -40,6 +40,11 @@ def effective_inventory(declared: Inventory, estate: Estate | None, now: float |
     ctx.addresses()
     ctx.networks()
     ctx.prisma()
+    if declared.discovery is not None and declared.discovery.cisco.host_keys == "pin_on_first_use":
+        from norn.discovery.hostkeys import pinned_path
+
+        keys = str(pinned_path())  # traces check Cisco devices against what discovery pinned (read-only)
+        ctx.devs = {n: replace(d, pinned_keys=keys) if d.platform == "cisco_iosxe" else d for n, d in ctx.devs.items()}
     return replace(declared, devices=ctx.devs, networks=ctx.nets, aws_accounts=ctx.accts, prisma=ctx.prisma_cfg,
                    discovered=ctx.discovered, ambiguous=ctx.ambiguous, unresolved_networks=ctx.unresolved,
                    learned=ctx.learned, disagreements=ctx.disagree)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -154,8 +155,13 @@ class CiscoClient:
         return self._conn
 
     def _host_key_params(self) -> dict[str, Any]:
-        """Extra Netmiko host-key options. None for traces; discovery's client adds its pinned-key file
-        (discovery/sources/cisco.py). Never a way to turn host-key checking off."""
+        """Extra Netmiko host-key options, never a way to turn host-key checking off. A trace checks a device against
+        the keys auto-discovery pinned (`Device.pinned_keys`, D29) as well as known_hosts, read-only: with ssh_strict a
+        key in neither is rejected before authentication, and nothing is ever added. Discovery's client overrides this
+        (discovery/sources/cisco.py), where the pinning itself happens."""
+        path = self.device.pinned_keys
+        if path and os.path.isfile(path) and not os.path.islink(path):
+            return {"alt_host_keys": True, "alt_key_file": path}
         return {}
 
     def _ssh_error(self, exc: Exception) -> str:
