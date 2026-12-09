@@ -1,0 +1,103 @@
+"""The golden test of auto-discovery (docs/autodiscovery-spec.md 15, 17; D29).
+
+The demo lab's seed inventory names no device, network, AWS account or tunnel: only Panorama, the discovery seeds and
+scope, the declared Mobile Users pools and the internet exit. One `norn discover run` against the lab's simulators must
+learn enough that every preset in `lab.PRESETS` keeps the outcome it has with the hand-written inventory.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from norn.demo import lab, sim_aws, sim_cisco, sim_panos, sim_scm
+from norn.discovery import hostkeys
+from norn.discovery.run import run_discovery
+from norn.discovery.sources import cisco, links, panos
+from norn.drivers.aws import AwsEnv
+from norn.drivers.cisco_iosxe import CiscoClient
+from norn.drivers.panos import XmlApi
+from norn.drivers.prisma import ScmClient
+from norn.engine import Tracer
+from norn.inventory import load_inventory
+from norn.models import Flow
+
+
+@pytest.fixture(scope="module")
+def learned(tmp_path_factory):
+    tmp = tmp_path_factory.mktemp("golden")
+    mp = pytest.MonkeyPatch()
+    try:
+        lab.install()  # credentials placeholders and audit demo mark; the seams are set again below
+        mp.setenv("NORN_ESTATE", str(tmp / "state" / "estate.json"))
+        mp.setenv("NORN_CACHE_DIR", str(tmp / "cache"))
+        mp.setenv("NORN_AUDIT_LOG", str(tmp / "audit.log"))
+        mp.setattr(CiscoClient, "connection_override", sim_cisco.connect)
+        mp.setattr(XmlApi, "session_override", sim_panos.session)
+        mp.setattr(ScmClient, "transport_override", sim_scm.get)
+        mp.setattr(AwsEnv, "backend_override", sim_aws.backend)
+        mp.setattr(hostkeys, "probe_override", sim_cisco.probe_host_key)
+        for mod, attr in ((cisco, "SLEEP"), (panos, "_sleep"), (links, "SLEEP")):
+            if hasattr(mod, attr):
+                mp.setattr(mod, attr, lambda s: None)
+        seed = lab.SEED_INVENTORY.replace(
+            "    role_name: NornReadOnly\n",
+            f"    role_name: NornReadOnly\n    organization_role_arn: arn:aws:iam::{lab.ACCT_NET}:role/NornOrgReader\n")
+        path = tmp / "seed.yaml"
+        path.write_text(seed)
+        declared = load_inventory(path, declared_only=True)
+        assert declared.devices == {} and declared.networks == [] and declared.aws_accounts == []
+        summary = run_discovery(declared)
+        yield summary, load_inventory(path), tmp
+    finally:
+        mp.undo()
+
+
+def test_the_run_answers_every_subject(learned):
+    summary, _, _ = learned
+    assert summary.unanswered == {}, summary.unanswered
+
+
+def test_the_estate_holds_what_was_hand_written(learned):
+    _, inv, _ = learned
+    assert {"core-rtr1", "fw-dc1", "fw-aws-1"} <= set(inv.devices)
+    assert inv.devices["fw-aws-1"].aws is not None and inv.devices["fw-aws-1"].aws.instance_id == lab.FW_AWS_INSTANCE
+    assert {(a.name, a.account_id) for a in inv.aws_accounts} >= {
+        ("network", lab.ACCT_NET), ("app-prod", lab.ACCT_PROD), ("shared-services", lab.ACCT_SHARED)}
+    nets = {n.prefix: n.gateway for n in inv.networks}
+    for prefix, gw in (("10.1.10.0/24", "core-rtr1"), ("10.1.20.0/24", "core-rtr1"), ("10.1.30.0/24", "fw-dc1"),
+                       ("10.1.40.0/24", "core-rtr1")):
+        assert nets.get(prefix) == gw, (prefix, nets)
+    assert inv.prisma is not None and {sc.name for sc in inv.prisma.service_connections} == {"SC-US-East"}
+    assert all(inv.learned[n]["state"] == "active" for n in ("core-rtr1", "fw-dc1", "fw-aws-1"))
+
+
+@pytest.mark.parametrize("preset", lab.PRESETS, ids=[p["id"] for p in lab.PRESETS])
+def test_every_preset_keeps_its_outcome(learned, preset, monkeypatch):
+    _, inv, tmp = learned
+    monkeypatch.setenv("NORN_ESTATE", str(tmp / "state" / "estate.json"))
+    monkeypatch.setenv("NORN_CACHE_DIR", str(tmp / "cache"))
+    monkeypatch.setattr(CiscoClient, "connection_override", sim_cisco.connect)
+    monkeypatch.setattr(XmlApi, "session_override", sim_panos.session)
+    monkeypatch.setattr(ScmClient, "transport_override", sim_scm.get)
+    monkeypatch.setattr(AwsEnv, "backend_override", sim_aws.backend)
+    f = dict(preset["flow"])
+    start_at = f.pop("start_at", None)
+    flow = Flow(src=f["src"], dst=f["dst"], protocol=f["protocol"], dst_port=f["port"],
+                application=f.get("application"), user=f.get("user"))
+    result = Tracer(inv).trace(flow, start_at=start_at)
+    assert result.outcome.value == preset["expect"], result.reason
+
+
+def test_a_cross_site_trace_crosses_learned_links(learned, monkeypatch):
+    """DC user -> prod web crosses the fw-dc1 VPN to the Transit Gateway: with nothing declared, that link is learned."""
+    _, inv, tmp = learned
+    monkeypatch.setenv("NORN_CACHE_DIR", str(tmp / "cache"))
+    monkeypatch.setattr(CiscoClient, "connection_override", sim_cisco.connect)
+    monkeypatch.setattr(XmlApi, "session_override", sim_panos.session)
+    monkeypatch.setattr(ScmClient, "transport_override", sim_scm.get)
+    monkeypatch.setattr(AwsEnv, "backend_override", sim_aws.backend)
+    result = Tracer(inv).trace(Flow(src="10.1.10.25", dst="10.20.1.50", protocol="tcp", dst_port=443))
+    assert result.outcome.value == "REACHABLE", result.reason
+    text = " ".join(f"{h.node} {h.summary} {' '.join(map(str, h.details or []))}" for h in result.hops).lower()
+    assert "learned" in text, text[:2000]
+    assert not [n for n in inv.links if n.name == "dc1-aws-vpn"]  # not declared: it came from discovery
