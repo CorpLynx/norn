@@ -263,7 +263,7 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
   /* ---- estate (auto-discovery) ---- every value here is device or AWS text: esc() or textContent only */
   const ago = (sec) => (sec === null || sec === undefined ? "-" : sec < 90 ? `${Math.round(sec)} s` : sec < 5400 ? `${Math.round(sec / 60)} min` : sec < 172800 ? `${Math.round(sec / 3600)} h` : `${Math.round(sec / 86400)} d`);
   const stateOf = (s) => `<span class="chip${s === "missing" || s === "gone" || s === "expired" || s === "stale" ? " warn" : ""}">${esc(s)}</span>`;
-  const itemsHtml = (list) => (list || []).map((i) => `${esc(i.kind)} ${esc(i.key)}${i.why ? `: ${esc(i.why)}` : i.fields && i.fields.length ? ` (${esc(i.fields.join(", "))})` : ""}`).join("<br>");
+  const itemsHtml = (list) => (list || []).map((i) => `${esc(i.kind)} ${i.name ? `${esc(i.name)} (${esc(i.key)})` : esc(i.key)}${i.why ? `: ${esc(i.why)}` : i.fields && i.fields.length ? ` (${esc(i.fields.join(", "))})` : ""}${i.detail ? `<br><span class="muted">${esc(i.detail)}</span>` : ""}`).join("<br>");
   function pageEstate(main) {
     setHtml(main, '<h1>Estate</h1><div id="est"><p class="muted">Loading...</p></div>');
     guard(async () => {
@@ -282,7 +282,7 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
       }
       h += `<div class="card"><h2>Candidates (${esc(d.candidates.length)})</h2>${d.candidates.length ? `<table><thead><tr><th>What</th><th>Seen by</th><th>Note</th><th>State</th></tr></thead><tbody>${d.candidates.map((c) => `<tr><td class="mono">${esc(c.what || c.key)}</td><td>${esc(c.seen_by)}</td><td>${esc(c.note)}</td><td>${stateOf(c.state)}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">None.</p>'}</div>`;
       h += `<div class="card"><h2>Leads (${esc(d.leads.length)})</h2>${d.leads.length ? `<table><thead><tr><th>Address</th><th>From</th><th>Origin</th><th>Recorded</th><th>State</th></tr></thead><tbody>${d.leads.map((l) => `<tr><td class="mono">${esc(l.address)}</td><td>${esc(l.from || "-")}</td><td>${esc(l.origin)}</td><td>${esc(fmtTime(l.at))}</td><td>${stateOf(l.state)}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">None.</p>'}</div>`;
-      h += `<div class="card"><h2>Host keys (${esc(d.hostkeys.length)})</h2>${d.hostkeys.length ? `<table><thead><tr><th>Address</th><th>Type</th><th>Fingerprint</th><th>Pinned</th><th>Changed</th></tr></thead><tbody>${d.hostkeys.map((k) => `<tr><td class="mono">${esc(k.address)}</td><td>${esc(k.key_type || "-")}</td><td class="mono">${esc(k.fingerprint || "-")}</td><td>${esc(fmtTime(k.pinned_at))}</td><td>${k.changed ? '<span class="warn">changed</span>' : "no"}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">None.</p>'}</div>`;
+      h += `<div class="card"><h2>Host keys (${esc(d.hostkeys.length)})</h2>${d.hostkeys.length ? `<table><thead><tr><th>Address</th><th>Device</th><th>Type</th><th>Fingerprint</th><th>Pinned</th><th>Changed</th></tr></thead><tbody>${d.hostkeys.map((k) => `<tr><td class="mono">${esc(k.address)}</td><td>${esc(k.device || "-")}</td><td>${esc(k.key_type || "-")}</td><td class="mono">${esc(k.fingerprint || "-")}</td><td>${esc(fmtTime(k.pinned_at))}</td><td>${k.changed ? '<span class="warn">changed</span>' : "no"}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">None.</p>'}</div>`;
       setHtml(box, h);
     })();
   }

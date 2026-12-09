@@ -191,10 +191,11 @@ h1,h2,h3{margin:0}
 .node.probe .ring{display:block!important;color:#2f5bd8;stroke-dasharray:6 5;animation:probering 1s linear infinite}@keyframes probering{to{stroke-dashoffset:-22}}.link{transition:opacity var(--slow)}.link.dim{opacity:.3}
 .link line,.link path{stroke:#87928c;stroke-width:1.8;fill:none}.link.tunnel line,.link.tunnel path{stroke-dasharray:7 5}
 .link.attachment line,.link.attachment path{stroke:#a3ada8;stroke-width:3.4}
-/* learned data (autodiscovery): learned link = solid accent, inferred = dashed muted, stale = dimmed; the badge marks a learned device */
+/* learned data (autodiscovery): learned link = solid accent, inferred = dashed muted, stale = dimmed; the badge marks a learned device.
+   A stale badge dims its rect and text, not the group: the zoom rule `#stage[data-lod] .lod-mid{opacity:1}` outranks any class rule on it. */
 .link.learned line,.link.learned path{stroke:var(--accent);stroke-width:2.2}
 .link.inferred line,.link.inferred path{stroke:#87928c;stroke-dasharray:3 6}
-.link.stale line,.link.stale path{opacity:.45}.node.stale .tile{stroke-dasharray:4 3}.node.stale .badge{opacity:.55}
+.link.stale line,.link.stale path{opacity:.45}.node.stale .tile{stroke-dasharray:4 3}.node.stale .badge rect,.node.stale .badge text{opacity:.55}
 .node .badge rect{fill:var(--accent-bg);stroke:var(--sheet);stroke-width:1.5}.node .badge text{font:700 8.5px var(--ui);fill:var(--on-accent);letter-spacing:.02em}
 .legend span[hidden]{display:none}.legend .sw{display:inline-block;width:22px;height:0;border-top:2px solid #87928c}
 .legend .sw.learned{border-top-color:var(--accent)}.legend .sw.inferred{border-top-style:dashed}.legend .sw.stale{opacity:.45}

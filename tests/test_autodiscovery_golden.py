@@ -30,6 +30,11 @@ def _discover(tmp, text, check_declared):
     effective inventory, tmp) with the seams still installed."""
     mp = pytest.MonkeyPatch()
     try:
+        # placeholders the simulators ignore; set here, not left to lab.install()'s setdefault, so the result does not
+        # depend on which test module ran before this one
+        for var in ("NORN_CISCO_USERNAME", "NORN_CISCO_PASSWORD", "NORN_PANORAMA_API_KEY", "NORN_PANOS_API_KEY",
+                    "NORN_SCM_CLIENT_ID", "NORN_SCM_CLIENT_SECRET", "NORN_SCM_TSG_ID"):
+            mp.setenv(var, "demo")
         lab.install()  # credentials placeholders and audit demo mark; the seams are set again below
         mp.setenv("NORN_ESTATE", str(tmp / "state" / "estate.json"))
         mp.setenv("NORN_CACHE_DIR", str(tmp / "cache"))
@@ -95,6 +100,16 @@ def test_the_estate_holds_what_was_hand_written(learned):
         assert nets.get(prefix) == gw, (prefix, nets)
     assert inv.prisma is not None and {sc.name for sc in inv.prisma.service_connections} == {"SC-US-East"}
     assert all(inv.learned[n]["state"] == "active" for n in ("core-rtr1", "fw-dc1", "fw-aws-1"))
+
+
+def test_an_out_of_scope_neighbour_is_a_readable_candidate(learned):
+    from norn.discovery.estate_store import load_estate
+
+    _, _, tmp = learned
+    est = load_estate(tmp / "state" / "estate.json")
+    (cand,) = [e.fact.data for e in est.entities.values() if e.fact.kind == "candidate" and "lab-switch" in
+               str(e.fact.data.get("note"))]
+    assert cand["note"] == "LLDP neighbour 'lab-switch' on GigabitEthernet3; outside the login scope; never contacted"
 
 
 @pytest.mark.parametrize("preset", lab.PRESETS, ids=[p["id"] for p in lab.PRESETS])

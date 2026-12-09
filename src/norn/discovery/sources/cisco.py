@@ -343,8 +343,9 @@ class CiscoSource:
                 queued.add(address)
                 continue
             noted.add(address)
-            note = clean_text(f"{n.protocol.upper()} neighbour {n.name!r} platform {n.platform!r} on "
-                              f"{n.local_interface}; {why}", _NOTE_CAP)
+            platform = f" ({n.platform})" if n.platform else ""     # display text only, never an identity
+            note = clean_text(f"{n.protocol.upper()} neighbour {n.name!r}{platform} on {n.local_interface}; {why}",
+                              _NOTE_CAP)
             out.append(_fact("candidate", f"neighbor:{address}", {"what": "device", "address": address,
                                                                     "seen_by": f"cisco:{s.serial}", "note": note}))
         return out

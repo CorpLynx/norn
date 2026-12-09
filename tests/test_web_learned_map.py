@@ -91,3 +91,24 @@ def test_page_draws_learned_fields_safely():
     script = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
     digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
     assert f"'sha256-{digest}'" in server.PAGE_CSP
+
+
+def test_learned_link_ends_use_the_devices_spelling(tmp_path):
+    """The store keeps interface names lower-cased to join on; the map shows the device's own text."""
+    inv = replace(inv_with(tmp_path), discovered={"10.9.0.1": {"device": "r1", "interface": "GigabitEthernet6"}})
+    st = StoreState(links=[
+        lk("r1 GigabitEthernet6 <-> r2 Tunnel200", LinkEnd(device="r1", interface="gigabitethernet6"),
+           LinkEnd(device="r2", interface="tunnel200")),
+        lk("odd name", LinkEnd(device="r1", interface="gi7"), LinkEnd(device="r3", interface="ethernet1/4")),
+    ])
+    by = {lnk["label"]: lnk for lnk in auto_topology(inv, state=st, now=NOW)["links"]}
+    assert (by["r1 GigabitEthernet6 <-> r2 Tunnel200"]["a_if"], by["r1 GigabitEthernet6 <-> r2 Tunnel200"]["b_if"]) == (
+        "GigabitEthernet6", "Tunnel200")                       # from the address cache, then from the link's name
+    assert (by["odd name"]["a_if"], by["odd name"]["b_if"]) == ("gi7", "ethernet1/4")   # nothing better: as stored
+
+
+def test_a_stale_badge_is_dimmed_below_the_zoom_rule():
+    html = resources.files("norn.web").joinpath("static/app.html").read_text()
+    # `#stage[data-lod=mid] .lod-mid{opacity:1}` outranks a class rule on the badge group itself, so dim its parts
+    assert ".node.stale .badge rect,.node.stale .badge text{opacity:.55}" in html
+    assert ".node.stale .badge{" not in html

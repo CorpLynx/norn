@@ -336,6 +336,22 @@ def auto_topology(inv: Inventory, *, state: Any = None, now: float | None = None
                                "sources": [str(x) for x in info.get("sources", [])]}
     known = {n["id"] for n in nodes}
     pairs = {frozenset((lk["a"], lk["b"])) for lk in links}
+    # The topology store keeps interface names lower-cased so both sides of a link join; draw the device's own spelling,
+    # from the address cache or the link's name (which the crawl writes with the device's text), else the stored name.
+    spelled: dict[tuple[str, str], str] = {}
+    for hit in (inv.discovered or {}).values():
+        ifname = str(hit.get("interface") or "")
+        if ifname and hit.get("device"):
+            spelled.setdefault((str(hit["device"]), canonical_interface(ifname)), ifname)
+
+    def own_spelling(end: Any, label: str) -> str:
+        stored = end.interface or ""
+        if not stored:
+            return ""
+        want = canonical_interface(stored)
+        found = spelled.get((str(end.device), want)) if end.device else None
+        return found or next((t for t in label.split() if canonical_interface(t) == want), stored)
+
     for lk in _stored_links(inv, state):
         ends = [end_node(lk.a), end_node(lk.b)]
         if not all(ends) or not all(e in known for e in ends) or ends[0] == ends[1] or frozenset(ends) in pairs:
@@ -344,8 +360,8 @@ def auto_topology(inv: Inventory, *, state: Any = None, now: float | None = None
         age = max(0, int(clock - lk.last_confirmed))
         ttl = inv.topology.ttl_fresh if inv.topology else 0
         stale = lk.absent_since is not None or age > ttl
-        links.append({"a": ends[0], "b": ends[1], "label": lk.name, "kind": lk.origin, "a_if": lk.a.interface or "",
-                      "b_if": lk.b.interface or "", "age_seconds": age, "state": "stale" if stale else "fresh",
+        links.append({"a": ends[0], "b": ends[1], "label": lk.name, "kind": lk.origin, "a_if": own_spelling(lk.a, lk.name),
+                      "b_if": own_spelling(lk.b, lk.name), "age_seconds": age, "state": "stale" if stale else "fresh",
                       "sources": sorted({p.source for p in lk.provenance})})
     links = [lk for lk in links if lk["a"] in known and lk["b"] in known]
     return {"title": f"Inventory {inv.path.name}", "size": [x + 300, max_bottom + 60], "groups": groups,

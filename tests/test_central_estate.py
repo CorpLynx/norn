@@ -204,3 +204,25 @@ def test_estate_names_and_pending_leads(seeded_app):
     assert names["address"] == ["10.255.9.1 on edge-1"]
     (lead,) = view["leads"]
     assert lead["address"] == "10.255.7.7" and lead["state"] == "pending" and lead["from"] == "r1"
+
+
+def test_review_items_and_candidates_say_what_to_act_on(seeded_app):
+    capp = seeded_app
+    dev = Fact("device", "cisco:FDO1234X", {"platform": "cisco_iosxe", "hostname": "EDGE-1", "serial": "FDO1234X",
+                                            "mgmt": "10.255.0.9"})
+    hk = Fact("hostkey", "10.255.0.9", {"address": "10.255.0.9", "key_type": "ssh-ed25519", "fingerprint": "SHA256:abc",
+                                        "key": "SECRETKEYMATERIAL", "pinned_at": time.time(),
+                                        "device": "cisco:FDO1234X", "changed": False})
+    cand = Fact("candidate", "neighbor:192.168.77.5", {"what": "device", "address": "192.168.77.5",
+                                                       "seen_by": "cisco:FDO1234X", "note": "LLDP neighbour 'sw1'"})
+    est = resolve(None, [SubjectResult("cisco:10.255.0.9", True, tuple(Observed(f, "d") for f in (dev, hk, cand)),
+                                       ("device", "hostkey", "candidate"))], capp.inv.discovery, time.time(), "run1")
+    save_estate(est, estate_path())
+    view = capp.estate_view()
+    (item,) = [i for i in view["review"] if i["kind"] == "hostkey"]
+    assert item["name"] == "edge-1" and item["key"] == "10.255.0.9"
+    assert "ssh-ed25519 SHA256:abc" in item["detail"] and "norn discover hostkeys forget 10.255.0.9" in item["detail"]
+    (c,) = view["candidates"]
+    assert c["what"] == "device 192.168.77.5" and c["seen_by"] == "edge-1"   # the address a scope change would add
+    assert view["hostkeys"][0]["device"] == "edge-1"
+    assert "SECRETKEYMATERIAL" not in str(view)

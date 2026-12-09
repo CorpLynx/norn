@@ -125,6 +125,22 @@ def _entity_name(kind: str, key: str, data: dict[str, Any], names: dict[str, str
     return str(data.get("name") or data.get("hostname") or key)
 
 
+def _review_row(item: dict[str, Any], hostkeys: list[dict[str, Any]], names: dict[str, str]) -> dict[str, Any]:
+    """A drift review item for the page, with what a person needs to act on it: for a host key, the router and the
+    fingerprint to compare against the device's own (the key itself is never sent)."""
+    row = dict(item)
+    key = str(item.get("key") or "")
+    if item.get("kind") == "hostkey":
+        hk = next((h for h in hostkeys if h["address"] == key), None)
+        if hk is not None:
+            row["name"] = hk.get("device")
+            row["detail"] = (f"{hk.get('key_type') or 'key'} {hk.get('fingerprint') or '?'}: compare it with the "
+                             f"device's own key; if it is wrong, run: norn discover hostkeys forget {key}")
+    elif key in names:
+        row["name"] = names[key]
+    return row
+
+
 class CentralApp:
     """Everything behind the HTTP layer: Norn's `App`, the store, the job runner, the scheduler and (local mode)
     sessions. `server.py` calls these methods after authentication and the role check; the methods here do the
@@ -623,12 +639,18 @@ class CentralApp:
             counts = out["counts"].setdefault(kind, {})
             counts[state] = counts.get(state, 0) + 1
             if kind == "hostkey":
+                dev = str(data.get("device") or "")
                 out["hostkeys"].append({
                     "address": str(data.get("address") or key), "key_type": data.get("key_type"),
                     "fingerprint": data.get("fingerprint"), "pinned_at": data.get("pinned_at"),
-                    "device": data.get("device"), "state": state, "changed": ("hostkey", key) in latest_changed})
+                    "device": names.get(dev, dev) or None, "state": state,
+                    "changed": bool(data.get("changed")) or ("hostkey", key) in latest_changed})
             elif kind == "candidate":
-                out["candidates"].append({"key": key, "what": data.get("what"), "seen_by": data.get("seen_by"),
+                what = str(data.get("what") or key)
+                if data.get("address") and str(data["address"]) not in what:
+                    what = f"{what} {data['address']}"       # the address is what a scope change would add
+                seen = str(data.get("seen_by") or "")
+                out["candidates"].append({"key": key, "what": what, "seen_by": names.get(seen, seen),
                                           "note": data.get("note"), "state": state, "age": age})
             elif kind == "lead":
                 out["leads"].append({"address": str(data.get("address") or key), "from": data.get("from"),
@@ -654,7 +676,7 @@ class CentralApp:
                 "counts": {k: len(rec[k]) for k in ("added", "changed", "missing", "gone", "back", "review")},
                 "review": rec["review"], "added": rec["added"][:ITEM_CAP], "changed": rec["changed"][:ITEM_CAP],
                 "missing": rec["missing"][:ITEM_CAP], "gone": rec["gone"][:ITEM_CAP], "back": rec["back"][:ITEM_CAP]})
-        out["review"] = out["drift"][0]["review"] if out["drift"] else []
+        out["review"] = [_review_row(i, out["hostkeys"], names) for i in out["drift"][0]["review"]] if out["drift"] else []
         return out
 
     # ---- inventory refresh (auto-discovery) ----------------------------------------------------
