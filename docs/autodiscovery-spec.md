@@ -393,7 +393,7 @@ thing to check against real output.
 | AD2 | AWS accounts and regions | A, C, D (13.2) |
 | AD3 | Networks from connected routes; FHRP | D (13.1, FHRP part) |
 | AD4 | Cisco seeds and neighbour walk, host-key policy | A, B, D (13.1) |
-| AD5 | Links: D18 joins moved onto the estate, Direct Connect; `topology.json` migration | D (13.2, DX part) |
+| AD5 | Links: the D18 crawl over learned devices, Direct Connect, learned links mirrored in the estate (`topology.json` stays the store traces read) | D (13.2, DX part) |
 | AD6 | Leads from traces; Central `discover.run` schedule, Estate page, learned devices and links drawn on the maps | AD0 |
 | AD7 | Prisma service connections and remote networks from SCM (pools stay declared) | nothing new |
 
@@ -518,8 +518,9 @@ class Source(Protocol):
     def run(self, ctx: RunContext) -> list[SubjectResult]   # never raises for a subject's failure
 ```
 
-Order (`sources/__init__.py` `ORDER`): `panorama`, `aws_accounts`, `prisma`, `panos`, `cisco`, `networks`,
-`aws_appliances`, `links`. AD0 ships each as a stub module with `plan()` returning `[]` and `run()` returning `[]`.
+Order (`sources/__init__.py` `ORDER`): `panorama`, `aws_accounts`, `prisma`, `panos`, `cisco`, `aws_appliances`,
+`networks`, `links` (appliances first: networks needs them, 6.5 rule 5). `sources/run_inventory.py` gives a source the
+inventory as this run knows it so far (declared, plus the previous estate and this run's facts). AD0 ships each as a stub module with `plan()` returning `[]` and `run()` returning `[]`.
 `addresses` are not a separate source: `panos` and `cisco` report them from the same sessions.
 
 ### 16.5 Effective inventory (`discovery/effective.py`)
@@ -572,7 +573,7 @@ set `NORN_AUDIT_LOG`, conftest does this), never contacts real AWS or devices, a
 | 2 | AD4 Cisco | `sources/cisco.py`, `discovery/hostkeys.py`, `observe/cisco_neighbors.py` (CDP, LLDP, inventory, HSRP, VRRP) | `sim_cisco` answers for G1-G5; a second router `dist-rtr2` (10.255.0.2, CDP neighbour of core-rtr1, no preset goes through it); an LLDP neighbour outside the scope (a candidate, never contacted); a host-key probe seam |
 | 2 | AD7 Prisma | `sources/prisma.py` | `sim_scm` subnets on the service connection and remote network |
 | 3 | AD3 networks | `sources/networks.py` (reads route tables with the parsers in `norn/routes/parsers`), the network part of `effective.py` | an HSRP pair if AD4 did not add one |
-| 3 | AD5 links | `sources/links.py` (the D18 crawl joins as a source), Direct Connect, `topology.json` migration, `topology crawl` alias | `sim_aws`: a transit VIF from core-rtr1 to a DX gateway attached to the TGW, with no TGW route that changes a preset |
+| 3 | AD5 links | `sources/links.py`: the D18 crawl run over `run_inventory(ctx)` (so learned devices' tunnels are found), writing `topology.json` as today (it stays the link store traces read through `TopologyView`), and each learned link mirrored as a `link` fact for drift and the Estate page; Direct Connect added to the D18 observe/join/merge pipeline. Folding `topology.json` into the estate is left for later | `sim_aws`: a transit VIF from core-rtr1 to a DX gateway attached to the TGW, with no TGW route that changes a preset |
 | 4 | AD6 loop | leads from traces, Central `discover.run` job and schedule, Estate page, learned devices and links on both maps, the golden test | |
 
 Host keys (AD4): with `pin_on_first_use`, a router whose address has no pinned key is first probed for its key alone

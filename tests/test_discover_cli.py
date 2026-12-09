@@ -83,7 +83,7 @@ def audit_lines(tmp_path):
 
 # ---- sources ---------------------------------------------------------------------------------------------------------
 def test_sources_exist_in_order():
-    assert ORDER == ("panorama", "aws_accounts", "prisma", "panos", "cisco", "networks", "aws_appliances", "links")
+    assert ORDER == ("panorama", "aws_accounts", "prisma", "panos", "cisco", "aws_appliances", "networks", "links")
     table = default_sources()
     assert list(table) == list(ORDER) and all(table[n].name == n for n in ORDER)
 

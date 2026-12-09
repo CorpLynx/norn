@@ -17,7 +17,8 @@ from norn.discovery.policy import DiscoveryPolicy
 from norn.errors import Deadline
 from norn.inventory import Inventory
 
-ORDER = ("panorama", "aws_accounts", "prisma", "panos", "cisco", "networks", "aws_appliances", "links")
+# aws_appliances before networks: a subnet on an AWS appliance is never a learned network (spec 6.5 rule 5).
+ORDER = ("panorama", "aws_accounts", "prisma", "panos", "cisco", "aws_appliances", "networks", "links")
 
 # `norn discover run --only X`: X is a group of sources (or one source's own name).
 GROUPS: dict[str, tuple[str, ...]] = {
