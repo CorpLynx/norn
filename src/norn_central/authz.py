@@ -13,6 +13,7 @@ MIN_ROLE = {
     "job.view": "viewer", "job.cancel": "viewer", "job.share": "viewer",
     "routes.view": "viewer", "routes.lookup": "viewer", "routes.diff": "viewer",
     "routes.collect": "operator",
+    "estate.view": "viewer",
     "admin.audit": "admin", "admin.schedules": "admin", "admin.config": "admin", "admin.topology": "admin",
 }
 

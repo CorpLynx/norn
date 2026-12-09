@@ -6,6 +6,7 @@ run, the trace limits, the topology swap, route snapshots and retention. HTTP li
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import os
@@ -27,7 +28,7 @@ from norn.web.server import RUN_ID_RE, App, BadRequest
 
 from . import authz, kinds
 from .authn import SYSTEM
-from .config import CentralConfig, ConfigError, check_schedule_kinds
+from .config import MIN_EVERY_SECONDS, CentralConfig, ConfigError, Schedule, check_schedule_kinds
 from .jobs import JobRunner, LimitError
 from .scheduler import Scheduler
 from .sessions import RELOAD_EVERY, SessionService, UserStore
@@ -39,8 +40,12 @@ SUBDIRS = ("jobs", "routes", "topology", "cache", "locks", "audit")
 MAINTAIN_EVERY = 3600.0
 AUDIT_TAIL = 8 * 1024 * 1024
 RECENT_RUNS = 100
+ENTITY_CAP = 2000       # entities per kind sent to the Estate page
+DRIFT_SHOWN = 50
+ITEM_CAP = 200          # items per change list of one run
 SNAPSHOT_CACHE = 4
-NAV = (("Trace", "/"), ("Jobs", "/central/jobs"), ("Tools", "/central/tools"), ("Routes", "/central/routes"))
+NAV = (("Trace", "/"), ("Jobs", "/central/jobs"), ("Tools", "/central/tools"), ("Routes", "/central/routes"),
+       ("Estate", "/central/estate"))
 _CSP_META = re.compile(r'<meta http-equiv="Content-Security-Policy" content="([^"]*)"')
 
 
@@ -133,6 +138,8 @@ class CentralApp:
             from norn.inventory import load_inventory
 
             self.inv = load_inventory(cfg.inventory)
+        self.kinds = self._kinds_for_inventory()
+        self.schedule_list = self._schedules_for_inventory()
         self.store = Store(data / "central.db")
         self.sessions = None
         if cfg.auth_mode == "local":                   # session_opts: clock, reload interval, slots (tests)
@@ -146,10 +153,10 @@ class CentralApp:
         self.app.trace_slots = threading.BoundedSemaphore(cfg.limits.traces_total)  # the limit is ours, not Norn's 2
         self._load_saved_map()
         base = [sys.executable, "-m", "norn"] + (["--demo"] if demo else ["-i", str(cfg.inventory)])
-        self.runner = JobRunner(self.store, kinds.REGISTRY, data_dir=data, base_argv=base,
+        self.runner = JobRunner(self.store, self.kinds, data_dir=data, base_argv=base,
                                 inventory_env=inventory_env(None if demo else cfg.inventory), limits=cfg.limits,
                                 validate=kinds.validate, on_done=self.on_job_done, device_slots=slots)
-        self.scheduler = Scheduler(cfg.schedules, self.runner, self.store, enabled=self._schedule_enabled,
+        self.scheduler = Scheduler(self.schedule_list, self.runner, self.store, enabled=self._schedule_enabled,
                                    identity=SYSTEM)
         # Run ownership: Norn's App keys runs by id only, so we record who started each running trace, and keep the last
         # RECENT_RUNS so the owner can still poll a trace that has just finished.
@@ -201,7 +208,34 @@ class CentralApp:
         self.prune_snapshots()
 
     def _schedule_enabled(self, sched: Any) -> bool:
+        if sched.kind == "discover.run":
+            return self.inv.discovery is not None
         return not (sched.kind == "aws.map" and not self.inv.aws_accounts)
+
+    def _kinds_for_inventory(self) -> dict[str, Any]:
+        """The job kinds, with `discover.run` given the inventory's own deadline (`discovery.limits.timeout`, default
+        1800) plus a minute, so the run's own deadline ends it cleanly before the job is killed."""
+        table = dict(kinds.REGISTRY)
+        policy = getattr(self.inv, "discovery", None)
+        if policy is not None and "discover.run" in table:
+            table["discover.run"] = dataclasses.replace(table["discover.run"],
+                                                        timeout=float(policy.limits.timeout) + 60.0)
+        return table
+
+    def _schedules_for_inventory(self) -> list[Any]:
+        """The configured schedules, plus `discover` (every `discovery.schedule`, default 6h) when the inventory has a
+        `discovery:` section and the config has no discover.run schedule of its own. Without the section it is not
+        offered; one the config names anyway stays listed but disabled (`_schedule_enabled`)."""
+        out = list(self.cfg.schedules)
+        policy = getattr(self.inv, "discovery", None)
+        if policy is not None and not any(s.kind == "discover.run" for s in out):
+            every = f"{max(policy.schedule_seconds, MIN_EVERY_SECONDS) // 60}m"
+            out.append(Schedule("discover", "discover.run", every=every))
+        return out
+
+    def _discover_busy(self) -> bool:
+        return any(j.kind == "discover.run" and not (j.params or {}).get("dry_run")
+                   for j in self.store.jobs_in_states(("queued", "running")))
 
     # ---- who may see what ----------------------------------------------------------------------
     def first_seen(self, identity: Any) -> bool:
@@ -330,13 +364,15 @@ class CentralApp:
     # ---- jobs ----------------------------------------------------------------------------------
     def submit_job(self, identity: Any, body: dict[str, Any]) -> Any:
         name, params = body.get("kind"), body.get("params", {})
-        kind = kinds.REGISTRY.get(name) if isinstance(name, str) else None
+        kind = self.kinds.get(name) if isinstance(name, str) else None
         if kind is None:
             raise ApiError(400, "unknown kind", field="kind")
         if not isinstance(params, dict):
             raise ApiError(400, "params must be an object", field="params")
         if not authz.may_run(identity, kind.role):
             raise ApiError(403, "not allowed")
+        if name == "discover.run" and params.get("dry_run") is not True and self._discover_busy():
+            raise ApiError(409, "a discovery run is already queued or running; one at a time")
         return self.runner.submit(identity, name, params)
 
     def visible_job(self, identity: Any, job_id: str) -> Any:
@@ -368,7 +404,7 @@ class CentralApp:
         return [{"name": k.name, "title": k.title, "group": k.group, "role": k.role,
                  "params": [{"name": p.name, "type": p.type, "required": p.required, "choices": list(p.choices),
                              "help": p.help} for p in k.params]}
-                for k in kinds.REGISTRY.values() if authz.may_run(identity, k.role)]
+                for k in self.kinds.values() if authz.may_run(identity, k.role)]
 
     # ---- job hooks (spec 8.4) ------------------------------------------------------------------
     def on_job_done(self, job: Any, kind: Any, ctx: Any) -> None:
@@ -520,10 +556,65 @@ class CentralApp:
         self.store.set_snapshot_pinned(sid, pinned)
         return self.store.get_snapshot(sid)
 
+    # ---- estate (auto-discovery, spec 11) -------------------------------------------------------
+    def estate_view(self, now: float | None = None) -> dict[str, Any]:
+        """The saved estate for the Estate page. Read from the same file the discovery jobs write (`estate_path()`:
+        NORN_ESTATE, else the cache directory this process pointed NORN_CACHE_DIR at). States are as of now. Host keys
+        are listed by address and fingerprint only: the key itself never leaves the file."""
+        from norn.discovery.estate import state_now, thaw
+        from norn.discovery.estate_store import estate_path, load_estate
+
+        now = time.time() if now is None else now
+        policy = getattr(self.inv, "discovery", None)
+        out: dict[str, Any] = {"configured": policy is not None, "present": False,
+                               "schedule": policy.schedule if policy is not None else None,
+                               "now": now, "entities": {}, "counts": {}, "drift": [], "review": [],
+                               "candidates": [], "leads": [], "hostkeys": []}
+        estate = load_estate(estate_path())
+        if estate is None:
+            return out
+        out.update(present=True, generation=estate.generation, run_id=estate.run_id, at=estate.at,
+                   age=max(0.0, now - estate.at))
+        own = {"hostkey", "candidate", "lead"}
+        latest_changed = {(i.get("kind"), i.get("key")) for i in (estate.drift[-1]["changed"] if estate.drift else [])}
+        for (kind, key), ent in sorted(estate.entities.items()):
+            state = state_now(ent, policy, now)
+            data = thaw(ent.fact.data)
+            age = max(0.0, now - ent.last_confirmed)
+            counts = out["counts"].setdefault(kind, {})
+            counts[state] = counts.get(state, 0) + 1
+            if kind == "hostkey":
+                out["hostkeys"].append({
+                    "address": str(data.get("address") or key), "key_type": data.get("key_type"),
+                    "fingerprint": data.get("fingerprint"), "pinned_at": data.get("pinned_at"),
+                    "device": data.get("device"), "state": state, "changed": ("hostkey", key) in latest_changed})
+            elif kind == "candidate":
+                out["candidates"].append({"key": key, "what": data.get("what"), "seen_by": data.get("seen_by"),
+                                          "note": data.get("note"), "state": state, "age": age})
+            elif kind == "lead":
+                out["leads"].append({"address": str(data.get("address") or key), "from": data.get("from"),
+                                     "origin": data.get("origin"), "at": data.get("at"), "state": state, "age": age})
+            if kind in own:
+                continue
+            rows = out["entities"].setdefault(kind, [])
+            if len(rows) < ENTITY_CAP:
+                rows.append({"key": key, "name": str(data.get("hostname") or data.get("name")
+                                                     or data.get("account_id") or key),
+                             "state": state, "age": age, "last_confirmed": ent.last_confirmed,
+                             "sources": sorted(ent.support), "data": data})
+        for rec in reversed(estate.drift[-DRIFT_SHOWN:]):
+            out["drift"].append({
+                "run_id": rec["run_id"], "at": rec["at"], "needs_review": bool(rec["review"]),
+                "counts": {k: len(rec[k]) for k in ("added", "changed", "missing", "gone", "back", "review")},
+                "review": rec["review"], "added": rec["added"][:ITEM_CAP], "changed": rec["changed"][:ITEM_CAP],
+                "missing": rec["missing"][:ITEM_CAP], "gone": rec["gone"][:ITEM_CAP], "back": rec["back"][:ITEM_CAP]})
+        out["review"] = out["drift"][0]["review"] if out["drift"] else []
+        return out
+
     # ---- admin ---------------------------------------------------------------------------------
     def schedules(self) -> list[dict[str, Any]]:
         out = []
-        for s in self.cfg.schedules:
+        for s in self.schedule_list:
             st = self.store.schedule_state(s.name)
             status = st.get("status")
             if status == "started" and st.get("last_job"):   # the scheduler writes "started"; show how its job ended
@@ -535,6 +626,8 @@ class CentralApp:
         return out
 
     def run_schedule(self, name: str) -> Any:
+        if any(s.name == name and s.kind == "discover.run" for s in self.schedule_list) and self._discover_busy():
+            raise ApiError(409, "a discovery run is already queued or running; one at a time")
         job = self.scheduler.run_now(name)
         if job is None:
             raise ApiError(404, "unknown schedule")
@@ -548,7 +641,7 @@ class CentralApp:
             "console_operators": c.console_operators, "limits": vars(c.limits).copy(),
             "device_slots": dict(c.device_slots), "retention_days": c.retention_days, "routes_keep": c.routes_keep,
             "schedules": [{"name": s.name, "kind": s.kind, "at": s.at, "every": s.every, "enabled": s.enabled}
-                          for s in c.schedules]}
+                          for s in self.schedule_list]}
         if c.oidc:
             out["oidc"] = {"issuer": c.oidc.issuer, "audience": c.oidc.audience, "jwks_url": c.oidc.jwks_url,
                            "tenant_id": c.oidc.tenant_id, "roles_claim": c.oidc.roles_claim,

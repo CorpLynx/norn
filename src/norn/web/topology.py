@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import ipaddress
 import re
+import time
 from typing import Any
 
 from norn.inventory import Inventory
@@ -221,9 +222,14 @@ def overlay(topology: dict[str, Any], trace: dict[str, Any]) -> dict[str, Any]:
 
 
 # ==== auto topology for a real inventory ==========================================================
-def auto_topology(inv: Inventory) -> dict[str, Any]:
+def auto_topology(inv: Inventory, *, state: Any = None, now: float | None = None) -> dict[str, Any]:
     """Columns: Prisma Access | one box per site | one box per AWS account. Hand-tuned positions
-    are not possible without a saved layout, so this is a readable grid."""
+    are not possible without a saved layout, so this is a readable grid.
+
+    Learned data (docs/autodiscovery-spec.md 9, 11): a device in `inv.learned` carries `learned: {state, age_seconds,
+    sources}`; learned and inferred links from the topology store (read-only; `state` is a StoreState, loaded from the
+    cache when None and the inventory's `topology:` policy allows learned links) are added with kind "learned" or
+    "inferred", `age_seconds` and `state` (fresh | stale). Declared links are unchanged; nothing is added without data."""
     groups: list[dict[str, Any]] = []
     nodes: list[dict[str, Any]] = []
     links: list[dict[str, Any]] = []
@@ -304,24 +310,54 @@ def auto_topology(inv: Inventory) -> dict[str, Any]:
     max_bottom = cy + row_h_max
     nodes.append({"id": "internet", "label": "Internet", "sub": "outside known networks", "kind": "external",
                   "x": x + 120, "y": 160, "cidrs": ["0.0.0.0/0"]})
+    def end_node(end: Any) -> str | None:
+        if end.device:
+            return end.device
+        if end.prisma_service_connection and inv.prisma:
+            return "prisma-access"
+        if end.external:
+            return "internet"
+        if end.aws_account:
+            acct = inv.account(end.aws_account)
+            return f"aws-{acct.account_id}" if acct else None
+        return None
+
     for link in inv.links:
-        ends = []
-        for end in (link.a, link.b):
-            if end.device:
-                ends.append(end.device)
-            elif end.prisma_service_connection and inv.prisma:
-                ends.append("prisma-access")
-            elif end.external:
-                ends.append("internet")
-            elif end.aws_account:
-                acct = inv.account(end.aws_account)
-                ends.append(f"aws-{acct.account_id}" if acct else None)
-            else:
-                ends.append(None)
+        ends = [end_node(link.a), end_node(link.b)]
         if all(ends):
             links.append({"a": ends[0], "b": ends[1], "label": link.name, "kind": "tunnel",
                           "a_if": link.a.interface or "", "b_if": link.b.interface or ""})
+    clock = time.time() if now is None else now
+    for node in nodes:
+        info = inv.learned.get(node["id"]) if node.get("devices") == [node["id"]] else None
+        if info:
+            node["learned"] = {"state": str(info.get("state", "")),
+                               "age_seconds": max(0, int(clock - float(info.get("last_confirmed") or clock))),
+                               "sources": [str(x) for x in info.get("sources", [])]}
     known = {n["id"] for n in nodes}
+    pairs = {frozenset((lk["a"], lk["b"])) for lk in links}
+    for lk in _stored_links(inv, state):
+        ends = [end_node(lk.a), end_node(lk.b)]
+        if not all(ends) or not all(e in known for e in ends) or ends[0] == ends[1] or frozenset(ends) in pairs:
+            continue
+        pairs.add(frozenset(ends))
+        age = max(0, int(clock - lk.last_confirmed))
+        ttl = inv.topology.ttl_fresh if inv.topology else 0
+        stale = lk.absent_since is not None or age > ttl
+        links.append({"a": ends[0], "b": ends[1], "label": lk.name, "kind": lk.origin, "a_if": lk.a.interface or "",
+                      "b_if": lk.b.interface or "", "age_seconds": age, "state": "stale" if stale else "fresh",
+                      "sources": sorted({p.source for p in lk.provenance})})
     links = [lk for lk in links if lk["a"] in known and lk["b"] in known]
     return {"title": f"Inventory {inv.path.name}", "size": [x + 300, max_bottom + 60], "groups": groups,
             "nodes": nodes, "links": links}
+
+
+def _stored_links(inv: Inventory, state: Any) -> list[Any]:
+    """Learned and inferred links from the topology store; none unless the inventory's `topology:` policy uses them."""
+    policy = inv.topology
+    if state is None:
+        if policy is None or not policy.use_learned:
+            return []
+        from norn.discovery.store import TopologyStore
+        state = TopologyStore(inv).load()
+    return [lk for lk in state.links if lk.origin in ("learned", "inferred")]

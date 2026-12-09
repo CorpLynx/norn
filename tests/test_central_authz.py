@@ -20,7 +20,7 @@ TABLE = {
     "console": (0, 0, 1),
     "job.view": (1, 1, 1), "job.cancel": (1, 1, 1), "job.share": (1, 1, 1),
     "routes.view": (1, 1, 1), "routes.lookup": (1, 1, 1), "routes.diff": (1, 1, 1),
-    "routes.collect": (0, 1, 1),
+    "routes.collect": (0, 1, 1), "estate.view": (1, 1, 1),
     "admin.audit": (0, 0, 1), "admin.schedules": (0, 0, 1), "admin.config": (0, 0, 1), "admin.topology": (0, 0, 1),
 }
 

@@ -260,6 +260,33 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
     return h;
   }
 
+  /* ---- estate (auto-discovery) ---- every value here is device or AWS text: esc() or textContent only */
+  const ago = (sec) => (sec === null || sec === undefined ? "-" : sec < 90 ? `${Math.round(sec)} s` : sec < 5400 ? `${Math.round(sec / 60)} min` : sec < 172800 ? `${Math.round(sec / 3600)} h` : `${Math.round(sec / 86400)} d`);
+  const stateOf = (s) => `<span class="chip${s === "missing" || s === "gone" || s === "expired" || s === "stale" ? " warn" : ""}">${esc(s)}</span>`;
+  const itemsHtml = (list) => (list || []).map((i) => `${esc(i.kind)} ${esc(i.key)}${i.why ? `: ${esc(i.why)}` : i.fields && i.fields.length ? ` (${esc(i.fields.join(", "))})` : ""}`).join("<br>");
+  function pageEstate(main) {
+    setHtml(main, '<h1>Estate</h1><div id="est"><p class="muted">Loading...</p></div>');
+    guard(async () => {
+      const d = await api("/api/estate");
+      const box = $("#est");
+      if (!d.present) {
+        setHtml(box, `<p class="muted">${d.configured ? "No estate saved yet. An admin can run discovery from Tools or Admin." : "This inventory has no discovery section, so nothing is learned."}</p>`);
+        return;
+      }
+      let h = `<p class="muted">Generation ${esc(d.generation)}, last run ${esc(fmtTime(d.at))} (${esc(ago(d.age))} ago)${d.schedule ? `, every ${esc(d.schedule)}` : ""}.</p>`;
+      if (d.review && d.review.length) h += `<div class="card"><h2 class="warn">Needs review</h2><p>${itemsHtml(d.review)}</p></div>`;
+      h += `<div class="card"><h2>Drift</h2>${d.drift.length ? `<table><thead><tr><th>Run</th><th>Added</th><th>Changed</th><th>Missing</th><th>Gone</th><th>Back</th><th>Review</th></tr></thead><tbody>${d.drift.map((r) => `<tr${r.needs_review ? ' class="sel"' : ""}><td>${esc(fmtTime(r.at))}</td>${["added", "changed", "missing", "gone", "back"].map((k) => `<td>${esc(r.counts[k])}</td>`).join("")}<td>${r.needs_review ? `<span class="warn">${esc(r.counts.review)}</span>` : "0"}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">No runs yet.</p>'}</div>`;
+      for (const kind of Object.keys(d.entities).sort()) {
+        const rows = d.entities[kind];
+        h += `<div class="card"><h2>${esc(kind)} (${esc(rows.length)})</h2><table><thead><tr><th>Name</th><th>Key</th><th>State</th><th>Confirmed</th><th>Sources</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.name)}</td><td class="mono">${esc(r.key)}</td><td>${stateOf(r.state)}</td><td>${esc(ago(r.age))} ago</td><td>${esc((r.sources || []).join(", ") || "-")}</td><td>${jsonHtml(r.data)}</td></tr>`).join("")}</tbody></table></div>`;
+      }
+      h += `<div class="card"><h2>Candidates (${esc(d.candidates.length)})</h2>${d.candidates.length ? `<table><thead><tr><th>What</th><th>Seen by</th><th>Note</th><th>State</th></tr></thead><tbody>${d.candidates.map((c) => `<tr><td class="mono">${esc(c.what || c.key)}</td><td>${esc(c.seen_by)}</td><td>${esc(c.note)}</td><td>${stateOf(c.state)}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">None.</p>'}</div>`;
+      h += `<div class="card"><h2>Leads (${esc(d.leads.length)})</h2>${d.leads.length ? `<table><thead><tr><th>Address</th><th>From</th><th>Origin</th><th>Recorded</th><th>State</th></tr></thead><tbody>${d.leads.map((l) => `<tr><td class="mono">${esc(l.address)}</td><td>${esc(l.from || "-")}</td><td>${esc(l.origin)}</td><td>${esc(fmtTime(l.at))}</td><td>${stateOf(l.state)}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">None.</p>'}</div>`;
+      h += `<div class="card"><h2>Host keys (${esc(d.hostkeys.length)})</h2>${d.hostkeys.length ? `<table><thead><tr><th>Address</th><th>Type</th><th>Fingerprint</th><th>Pinned</th><th>Changed</th></tr></thead><tbody>${d.hostkeys.map((k) => `<tr><td class="mono">${esc(k.address)}</td><td>${esc(k.key_type || "-")}</td><td class="mono">${esc(k.fingerprint || "-")}</td><td>${esc(fmtTime(k.pinned_at))}</td><td>${k.changed ? '<span class="warn">changed</span>' : "no"}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">None.</p>'}</div>`;
+      setHtml(box, h);
+    })();
+  }
+
   /* ---- admin ---- */
   function pageAdmin(main) {
     setHtml(main, `<h1>Admin</h1>
@@ -310,7 +337,7 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
     if (me.auth === "local") loadSess(); else $("#sess").closest(".card").hidden = true;
   }
 
-  const pages = { jobs: pageJobs, tools: pageTools, routes: pageRoutes, admin: pageAdmin };
+  const pages = { jobs: pageJobs, tools: pageTools, routes: pageRoutes, estate: pageEstate, admin: pageAdmin };
   document.addEventListener("DOMContentLoaded", async () => {
     const main = $("#main");
     /* Take the dev user from the hash, but drop it unless the server says this is a demo: outside dev mode the

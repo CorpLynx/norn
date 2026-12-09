@@ -195,13 +195,26 @@ class DiscoveryPolicy:
 
         if not inside(self.scope.login_prefixes) or inside(self.scope.exclude):
             return False
+        return not self.ignored(str(ip))
+
+    def ignored(self, address: str) -> bool:
+        """True for an address the owner listed in `ignore:` (itself, or inside a listed prefix). Never contacted, and
+        never a lead."""
+        try:
+            ip = ipaddress.ip_address(str(address).strip())
+        except ValueError:
+            return False
         for item in self.ignore:
             try:
                 if ip == ipaddress.ip_address(item):
-                    return False
+                    return True
             except ValueError:
                 pass
-        return not inside(tuple(i for i in self.ignore if "/" in i and _is_prefix(i)))
+            if "/" in item and _is_prefix(item):
+                net = ipaddress.ip_network(item, strict=False)
+                if net.version == ip.version and ip in net:
+                    return True
+        return False
 
 
 def _is_prefix(value: str) -> bool:

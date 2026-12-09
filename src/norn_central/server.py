@@ -33,7 +33,7 @@ log = logging.getLogger("norn_central.server")
 API_CSP = "default-src 'none'; frame-ancestors 'none'"
 CENTRAL_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-PAGES = ("jobs", "tools", "routes", "admin")
+PAGES = ("jobs", "tools", "routes", "estate", "admin")
 STATIC = {"central.css": "text/css; charset=utf-8", "central.js": "text/javascript; charset=utf-8"}
 ID = r"([A-Za-z0-9_-]{1,64})"
 REASONS = {"no_role": "no role is assigned to you: ask an admin", "unknown_dev_user": "unknown user",
@@ -97,6 +97,7 @@ def _routes(local: bool = False) -> list[Route]:
         r("POST", "/api/routes/lookup", "routes.lookup", "lookup"),
         r("POST", "/api/routes/diff", "routes.diff", "diff"),
         r("POST", "/api/routes/pin", "routes.collect", "pin"),
+        r("GET", "/api/estate", "estate.view", "estate"),
         r("GET", "/api/admin/audit", "admin.audit", "audit"),
         r("GET", "/api/admin/schedules", "admin.schedules", "schedules"),
         r("POST", "/api/admin/schedules/([A-Za-z0-9_.-]{1,64})/run", "admin.schedules", "schedule_run"),
@@ -446,6 +447,9 @@ def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
             return capp.share_job(identity, m.group(1), body).to_dict()
 
         # ---- routes ----------------------------------------------------------------------------
+        def r_estate(self, identity, m, query, body):
+            return capp.estate_view()
+
         def r_snapshots(self, identity, m, query, body):
             return capp.snapshots()
 

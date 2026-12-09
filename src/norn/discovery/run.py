@@ -7,6 +7,8 @@ Exit code: 0 when every subject answered, 4 when one did not; any other failure 
 
 from __future__ import annotations
 
+import hashlib
+import json
 import secrets
 import time
 from collections.abc import Mapping
@@ -15,7 +17,8 @@ from typing import Any
 
 from norn import audit
 from norn.discovery.effective import effective_inventory
-from norn.discovery.estate import Estate, SubjectResult, add_review, resolve, usable
+from norn.discovery import leads as leads_store
+from norn.discovery.estate import Estate, Fact, Observed, SubjectResult, add_review, resolve, thaw, usable
 from norn.discovery.estate_store import estate_path, load_estate, run_lock, save_estate
 from norn.discovery.model import clean_text
 from norn.discovery.sources import RunContext, Source, default_sources, expand_only
@@ -55,9 +58,51 @@ class RunSummary:
 def _context(inv: Inventory, previous: Estate | None, run_id: str, now: float) -> RunContext:
     policy = inv.discovery
     assert policy is not None
-    leads = [e.fact for e in usable(previous, "lead")] if previous else []
+    leads = _open_leads(inv, previous)
     return RunContext(inv=inv, policy=policy, previous=previous, run_id=run_id, now=now,
                       deadline=Deadline(policy.limits.timeout), leads=leads)
+
+
+def _open_leads(inv: Inventory, previous: Estate | None) -> list[Fact]:
+    """Leads traces left in leads.json, plus the usable ones of the previous estate (if the file was lost), without
+    repeats and without any address a known device owns."""
+    found: dict[str, Fact] = {f.key: f for f in leads_store.open_leads()}
+    if previous:
+        for ent in usable(previous, "lead"):
+            found.setdefault(ent.fact.key, ent.fact)
+    return [f for f in found.values() if not inv.device_by_address(f.key)]
+
+
+def _owned_addresses(inv: Inventory, ctx: RunContext) -> set[str]:
+    """Addresses a known device owns after this run: the previous estate's and this run's address and device facts."""
+    owned: set[str] = set()
+    facts = [e.fact for e in (usable(ctx.previous, "address") + usable(ctx.previous, "device"))] if ctx.previous else []
+    facts += ctx.found.get("address", []) + ctx.found.get("device", [])
+    for f in facts:
+        for value in (f.data.get("ip"), f.data.get("mgmt")):
+            if isinstance(value, str):
+                owned.add(value)
+    for lead in ctx.leads:
+        try:
+            if inv.device_by_address(lead.key):
+                owned.add(lead.key)
+        except Exception:  # noqa: BLE001
+            pass
+    return owned
+
+
+def _leads_subject(ctx: RunContext, inv: Inventory) -> SubjectResult | None:
+    """Drop the leads that became owned, then report the ones still open as `lead` facts (the `leads` subject covers
+    the kind, so a lead that left the file turns missing and then gone, like any other fact). None when there is nothing to say: no lead anywhere (the subject count stays as it was)."""
+    if not ctx.leads and not (ctx.previous and ctx.previous.of_kind("lead")):
+        return None
+    try:
+        leads_store.resolve_owned(_owned_addresses(inv, ctx))
+        observed = tuple(Observed(f, hashlib.sha256(json.dumps(thaw(f.data), sort_keys=True).encode()).hexdigest())
+                         for f in leads_store.open_leads())
+        return SubjectResult("leads", True, observed, covers=("lead",))
+    except Exception as exc:  # noqa: BLE001 - leads are an aid; a failure here must not lose the run
+        return SubjectResult("leads", False, error=clean_text(f"{type(exc).__name__}: {exc}", 300))
 
 
 def run_discovery(inv: Inventory, *, only: Any = None, dry_run: bool = False,
@@ -103,6 +148,9 @@ def run_discovery(inv: Inventory, *, only: Any = None, dry_run: bool = False,
                         else:
                             facts[at] = obs.fact
             results += got
+        lead_result = _leads_subject(ctx, inv)
+        if lead_result is not None:
+            results.append(lead_result)
         estate = _finish(inv, previous, results, now, run_id)
         summary = _summary(run_id, names, results, estate)
         audit.log("discover", "-", f"end run={run_id} subjects={summary.subjects} answered={summary.answered} "

@@ -215,6 +215,8 @@ def _template(command: str, entries: list[_Entry], fixed: Callable[[Any], list[s
 
 
 _P = Param
+# The `--only` names of `norn discover run` (sources/__init__.py GROUPS): a test keeps the two in step.
+DISCOVER_GROUPS = ("aws", "panos", "cisco", "prisma", "links", "networks")
 _FLOW_PARAMS = (
     _P("source", "ip", True), _P("destination", "ip", True), _P("port", "port"), _P("protocol", "protocol"),
     _P("source_port", "port"), _P("application", "name"), _P("user", "label"),
@@ -301,6 +303,9 @@ _KINDS = [
           [("--device", "devices", "r"), ("--scope", "scope", "v"), ("--no-aws", "no_aws", "f"),
            ("--no-prisma", "no_prisma", "f"), ("--force", "force", "f")]),
     _kind("topology.clear", "Clear learned topology", "admin", (), 30, []),
+    _kind("discover.run", "Run discovery", "admin",
+          (_P("only", "enums", choices=DISCOVER_GROUPS), _P("dry_run", "bool")), 1800,
+          [("--only", "only", "r"), ("--dry-run", "dry_run", "f")]),
     _kind("routes.collect", "Collect routes", "operator",
           (_P("only", "names"), _P("platforms", "enums", choices=("aws", "panos", "iosxe"))), 1800,
           [("--only", "only", "r"), ("--platform", "platforms", "r")], on_done="routes_snapshot", fixed=_captures),
@@ -322,9 +327,8 @@ NOT_CARRIED: dict[str, str] = {
     "serve": "Norn Central is the server",
     "demo serve": "norn-central --demo replaces it",
     "demo scenarios": "demo lab data is reached through norn-central --demo, not as a job",
-    "discover run": "becomes the discover.run job in AD6 (docs/autodiscovery-spec.md section 11); not a job yet",
-    "discover show": "the Estate page reads the saved estate in AD6; no job needed",
-    "discover diff": "the Estate page shows the drift timeline in AD6; no job needed",
+    "discover show": "the Estate page shows the saved estate (GET /api/estate); no job needed",
+    "discover diff": "the Estate page shows the drift timeline (GET /api/estate); no job needed",
     "discover export": "prints YAML for a person to paste; Norn Central never edits the inventory (C12)",
     "discover clear": "deletes the estate file by hand on the CLI; not offered as a job",
     "discover hostkeys list": "reads the pinned SSH host keys on the CLI host; not offered as a job",

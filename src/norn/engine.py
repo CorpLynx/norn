@@ -24,6 +24,7 @@ from norn.steps import AwsAt, DeviceAt, Egress, Position, PrismaAt, StepResult
 DEFAULT_MAX_HOPS = 64  # hops in the result (source, device, AWS component and link hops all count)
 ONPREM_SITE = "On-prem"
 PRISMA_SITE = "Prisma Access"
+LEAD_NOTE = "not in Norn's estate (lead recorded)"
 
 
 def _failure(exc: Exception) -> str:
@@ -337,17 +338,30 @@ class Tracer:
                                                       status=Status.UNKNOWN, summary=why,
                                                       location=self.device_location(dev))
         if self._leaves_known_network(eg.next_hop):
+            exit_hop = Hop(domain="engine", node=eg.device, component="next-hop", status=Status.INFO,
+                           summary=f"leaves via {eg.device} to {eg.next_hop}, a global address outside the inventory",
+                           location=self.device_location(dev))
+            self._note_lead(eg, exit_hop)
             return None, Outcome.EXITED, (f"next hop {eg.next_hop} from {eg.device} is not in the inventory "
-                                          f"({hint})"), Hop(domain="engine", node=eg.device, component="next-hop",
-                                                            status=Status.INFO,
-                                                            summary=f"leaves via {eg.device} to {eg.next_hop}, "
-                                                                    "a global address outside the inventory",
-                                                            location=self.device_location(dev))
+                                          f"({hint})"), exit_hop
         why = (f"next hop {eg.next_hop} from {eg.device} is an internal address that is not in the inventory, "
                f"so the path beyond it cannot be verified ({hint})")
-        return None, Outcome.INCOMPLETE, why, Hop(domain="engine", node=eg.device, component="next-hop",
-                                                  status=Status.UNKNOWN, summary=why,
-                                                  location=self.device_location(dev))
+        internal_hop = Hop(domain="engine", node=eg.device, component="next-hop", status=Status.UNKNOWN, summary=why,
+                           location=self.device_location(dev))
+        self._note_lead(eg, internal_hop)
+        return None, Outcome.INCOMPLETE, why, internal_hop
+
+    def _note_lead(self, eg: Egress, hop: Hop) -> None:
+        """Auto-discovery (spec 8): a next hop no known device owns, inside the login scope or a learned VPC, is left as
+        a lead for the next discovery run. Only the local leads file is written; nothing is sent, and a failure here
+        never changes the trace."""
+        try:
+            from norn.discovery.leads import maybe_record_from_trace
+
+            if eg.next_hop and maybe_record_from_trace(self.inv, eg.next_hop, eg.device):
+                hop.details.append(LEAD_NOTE)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _leaves_known_network(self, ip: str) -> bool:
         """True only for a global address outside every inventory network. A private address, an address inside an

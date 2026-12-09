@@ -11,6 +11,9 @@ os.environ["NORN_AUDIT_LOG"] = os.path.join(tempfile.mkdtemp(prefix="norn-audit-
 def _audit_log_in_tmp(tmp_path, monkeypatch):
     """Nothing in the suite may write to the real ~/.local/state/norn/audit.log."""
     monkeypatch.setenv("NORN_AUDIT_LOG", str(tmp_path / "audit" / "audit.log"))
+    # leads.json and the estate live in the cache directory: a trace on a discovery inventory must not touch the real one
+    if "NORN_CACHE_DIR" not in os.environ and "NORN_ESTATE" not in os.environ:
+        monkeypatch.setenv("NORN_CACHE_DIR", str(tmp_path / "cache-default"))
 
 
 # --- norn routes -------------------------------------------------------------------------------------------------

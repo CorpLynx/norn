@@ -38,12 +38,13 @@ TYPICAL = {
     "topology.diff": {},
     "topology.crawl": {"devices": ["r1"], "scope": "devices", "no_aws": True, "no_prisma": True, "force": True},
     "topology.clear": {},
+    "discover.run": {"only": ["aws", "cisco"], "dry_run": True},
     "routes.collect": {"only": ["r1", "fw1"], "platforms": ["aws", "iosxe"]},
 }
 ROLES = {
     "viewer": {"inventory.list", "topology.show", "topology.diff"},
     "admin": {"aws.map", "inventory.validate", "inventory.discover", "panorama.generate-inventory",
-              "configure.check", "topology.crawl", "topology.clear"},
+              "configure.check", "topology.crawl", "topology.clear", "discover.run"},
 }
 
 
@@ -249,3 +250,17 @@ def test_labels_refuse_options_and_control_characters(value):
     with pytest.raises(kinds.ParamError):
         kinds.validate(kinds.REGISTRY["panos.test-security-policy"],
                        {"device": "fw1", "source": "10.0.0.1", "destination": "10.0.0.2", "user": value})
+
+
+def test_discover_run_argv_role_and_groups(ctx):
+    from norn.discovery.sources import GROUPS
+
+    k = REGISTRY["discover.run"]
+    assert k.role == "admin" and k.timeout == 1800
+    assert k.argv({}, ctx) == ["discover", "run"]
+    assert k.argv(validate(k, {"only": ["aws", "links"], "dry_run": True}), ctx) == [
+        "discover", "run", "--only", "aws", "--only", "links", "--dry-run"]
+    assert set(kinds.DISCOVER_GROUPS) == set(GROUPS)
+    for bad in ({"only": ["--inventory"]}, {"only": "aws"}, {"dry_run": "yes"}, {"x": 1}):
+        with pytest.raises(kinds.ParamError):
+            validate(k, bad)
