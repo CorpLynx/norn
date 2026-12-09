@@ -1,0 +1,33 @@
+# Sample copy of deploy/oauth2-proxy.cfg. Keep the two in step; edit the values here.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oauth2-proxy-config
+data:
+  oauth2-proxy.cfg: |
+    provider = "entra-id"
+    oidc_issuer_url = "https://login.microsoftonline.com/<tenant-id>/v2.0"
+    client_id = "<client-id>"
+    client_secret_file = "/secrets/oidc-client-secret"
+    scope = "openid"
+    redirect_url = "https://norn.example.internal/oauth2/callback"
+    code_challenge_method = "S256"
+    insecure_oidc_skip_nonce = false
+    oidc_groups_claim = "roles"
+    upstreams = ["http://127.0.0.1:8765"]
+    upstream_timeout = "180s"
+    http_address = "0.0.0.0:4180"
+    reverse_proxy = true
+    trusted_proxy_ip = ["10.0.0.0/8"]
+    email_domains = ["*"]
+    pass_authorization_header = true
+    pass_user_headers = false
+    set_xauthrequest = false
+    cookie_name = "__Host-norn_oauth2"
+    cookie_secret_file = "/secrets/cookie-secret"
+    cookie_secure = true
+    cookie_httponly = true
+    cookie_samesite = "lax"
+    cookie_expire = "8h"
+    cookie_refresh = "1h"
+    skip_auth_routes = ["^/healthz$"]

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{{CSP}}">
+<meta name="referrer" content="no-referrer">
+<title>{{TITLE}}</title>
+<style>{{CSS}}</style>
+</head>
+<body>
+<div class="app" id="app">
+  <header class="bar">
+    <button type="button" class="btn btn-quiet btn-icon" id="toggle-list" title="Show or hide the list" aria-label="Show or hide the list" aria-pressed="true">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+    </button>
+    <div class="brand">
+      <span class="brand-name">Norn</span>
+      <span class="brand-title" id="title"></span>
+    </div>
+    <div class="search">
+      <svg class="search-icon" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5 14 14"/></svg>
+      <input id="query" type="search" autocomplete="off" spellcheck="false"
+             placeholder="Search names, prefixes, next hops, or type an IP to look it up  ( / )"
+             aria-label="Search, or look up an IP address or prefix">
+      <span class="search-mode" id="mode" hidden></span>
+    </div>
+    <div class="bar-end">
+      <span class="stamp" id="stamp"></span>
+      <button type="button" class="btn btn-quiet btn-icon" id="theme" title="Theme" aria-label="Theme">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 2.5v11" /><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </header>
+  <div class="work">
+    <aside class="side" id="side" aria-label="Tables and search results">
+      <div class="side-head" id="side-head"></div>
+      <div class="side-body" id="side-body" role="list"></div>
+      <div class="side-foot" id="side-foot"></div>
+    </aside>
+    <main class="stage" id="stage">
+      <div class="graph" id="graph" tabindex="0" role="application"
+           aria-label="Routing graph. Drag to pan, scroll to zoom, arrow keys pan, plus and minus zoom, 0 fits.">
+        <div id="cy"></div>
+        <div class="graph-labels" id="graph-labels" aria-hidden="true"></div>
+        <div class="graph-marker" id="graph-marker" aria-hidden="true"></div>
+        <div class="graph-tip" id="graph-tip" hidden></div>
+        <p class="graph-status" id="graph-status">Laying out the graph…</p>
+        <div class="graph-controls" role="group" aria-label="Zoom">
+          <button type="button" data-zoom="in" title="Zoom in (+)" aria-label="Zoom in"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg></button>
+          <button type="button" data-zoom="out" title="Zoom out (-)" aria-label="Zoom out"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10"/></svg></button>
+          <button type="button" data-zoom="fit" title="Fit the whole graph (0)" aria-label="Fit the whole graph"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
+        </div>
+      </div>
+      <div class="legend" id="legend" aria-label="Key"></div>
+      <section class="detail" id="detail" hidden aria-live="polite"></section>
+    </main>
+  </div>
+</div>
+<script type="application/json" id="snapshot">{{DATA}}</script>
+{{SCRIPTS}}
+</body>
+</html>

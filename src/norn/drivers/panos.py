@@ -15,11 +15,12 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 from defusedxml import ElementTree as SafeET
 
-from norn import audit
+from norn import audit, limits
 from norn.credentials import env_value
 from norn.drivers.panos_routing import explain_missing_route
 from norn.errors import Deadline, DeviceError, NornError, ReadOnlyViolation
@@ -159,8 +160,9 @@ class XmlApi:
                     self.deadline.check()
                 try:
                     # No redirects: the X-PAN-KEY header would follow a 307/308 to another host.
-                    resp = self.session.post(url, data=params, headers={"X-PAN-KEY": key}, timeout=self.timeout,
-                                             allow_redirects=False)
+                    with limits.device_slot("panos", urlsplit(url).hostname or url, self.deadline):
+                        resp = self.session.post(url, data=params, headers={"X-PAN-KEY": key}, timeout=self.timeout,
+                                                 allow_redirects=False)
                     break
                 except requests.RequestException as exc:
                     errors.append(f"{url}: {exc}")

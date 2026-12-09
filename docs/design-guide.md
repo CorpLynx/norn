@@ -355,6 +355,24 @@ These come from `AGENTS.md` and are tested.
 8. Do the tests pass (`.venv/bin/pytest -q`), and have you looked at it in a browser
    (`norn demo serve`) in both themes?
 
+## The routes page
+
+`norn routes build` writes a separate offline page (`src/norn/routes/static/`), not a view in the app: it answers
+"what does every table say about this address?", which is not one of the three questions above. It follows this guide
+where it can:
+
+- Neutral tokens from the tables above (`theme.js` holds them for the page and its canvas). Blue is the interface,
+  the selection, search matches and the route walk, which is neutral information like a lookup hop.
+- **No status colours.** A walk's outcome (`local`, `leaves`, `blackhole`, `no route`, `loop`, `unresolved`) is a word
+  in a neutral tag, never green or red: a walk never asks a device anything. The one exception is a state a device
+  reports as bad (a VPN tunnel DOWN), set in the warn text colour.
+- Platform chips are neutral; device boxes keep pale platform tints, as groups do on the canvas.
+- The canvas is paper in both themes. The theme choice lasts for the page view (no storage).
+- Every walk ends with the `norn trace run` command that asks the devices, set in monospace.
+
+Not yet aligned there: it uses cytoscape for its graph (not the app's canvas code), its own layout and controls, and
+no glyphs on walk outcomes.
+
 ## Not yet aligned
 
 - `docs/demo-packet-flow.gif` was recorded before this design.

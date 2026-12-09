@@ -230,11 +230,46 @@ def _aws_before_call(model: Any = None, **_: Any) -> None:
         raise
 
 
+def _events(session: Any) -> Any:
+    return session.events if hasattr(session, "events") else session._session.get_component("event_emitter")
+
+
 def install_aws_guard(session: Any) -> Any:
     """Register a botocore hook that blocks any non read-only API operation.
 
-    Works for boto3.Session and botocore.session.Session objects.
+    Works for boto3.Session and botocore.session.Session objects. Every per-account session gets this one.
     """
-    events = session.events if hasattr(session, "events") else session._session.get_component("event_emitter")
-    events.register("before-call.*.*", _aws_before_call, unique_id="norn-readonly-guard")
+    _events(session).register("before-call.*.*", _aws_before_call, unique_id="norn-readonly-guard")
+    return session
+
+
+# The base session only: the call botocore itself makes to turn a web identity token into the credentials Norn starts
+# from (EKS IRSA and any AWS_WEB_IDENTITY_TOKEN_FILE setup). Never allowed on a per-account session (D26).
+_AWS_BASE_IDENTITY = frozenset([("sts", "AssumeRoleWithWebIdentity")])
+
+
+def _aws_before_call_base(model: Any = None, **_: Any) -> None:
+    service = getattr(getattr(model, "service_model", None), "service_name", "")
+    if (service, getattr(model, "name", "")) not in _AWS_BASE_IDENTITY:
+        _aws_before_call(model=model)
+
+
+def _aws_base_identity_done(http_response: Any = None, **_: Any) -> None:
+    ok = 200 <= getattr(http_response, "status_code", 0) < 300
+    audit.log("aws", "base", "sts.AssumeRoleWithWebIdentity", "ok" if ok else "error")  # never the token or params
+
+
+def _aws_base_identity_failed(**_: Any) -> None:
+    audit.log("aws", "base", "sts.AssumeRoleWithWebIdentity", "error")
+
+
+def install_aws_base_guard(session: Any) -> Any:
+    """The guard for the base session, the credentials Norn starts from: the read-only allowlist, plus the
+    web-identity exchange botocore makes to resolve those credentials (D26), which is audited like any request."""
+    events = _events(session)
+    events.register("before-call.*.*", _aws_before_call_base, unique_id="norn-readonly-base-guard")
+    events.register("after-call.sts.AssumeRoleWithWebIdentity", _aws_base_identity_done,
+                    unique_id="norn-base-identity-audit")
+    events.register("after-call-error.sts.AssumeRoleWithWebIdentity", _aws_base_identity_failed,
+                    unique_id="norn-base-identity-audit-error")
     return session

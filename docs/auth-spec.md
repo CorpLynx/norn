@@ -1,6 +1,8 @@
 # Auth and access-control spec (multi-user mode, oauth2-proxy)
 
-Status: DESIGN, not built. Needs a new decision in `docs/decisions.md` before any code (section 12; D16 and D17 are taken, use the next free number).
+Status: FOLDED INTO `docs/central-spec.md` (D27, 2026-12-09). Norn Central is a separate program, so `norn serve`
+keeps its single-user mode; this document remains the reference for the Entra setup (section 7), the oauth2-proxy
+settings (section 8) and the threat model (section 13). Where the two differ, `docs/central-spec.md` wins.
 Supersedes the first draft, which had Norn doing its own OIDC, sessions and password store. Now an existing,
 maintained proxy ([oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/)) does the login. Norn only
 verifies who is calling, applies roles, and writes the audit trail.

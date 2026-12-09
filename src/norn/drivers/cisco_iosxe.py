@@ -8,7 +8,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from norn import audit
+from norn import audit, limits
 from norn.credentials import env_value
 from norn.drivers.cisco_acl import AclResult, evaluate_acl
 from norn.drivers.cisco_routing import explain_missing_route, floating_static_note
@@ -88,7 +88,22 @@ class CiscoClient:
     connection_override: Any = None
     deadline: Deadline | None = None  # overall trace budget, set by the engine
 
+    _slot: Any = None  # the device_slot context held from before connecting until close()
+
     def _connect(self) -> Any:
+        if self._conn is not None:
+            return self._conn
+        slot = limits.device_slot("ssh", self.device.host or self.device.name, self.deadline)
+        slot.__enter__()
+        try:
+            self._connect_unslotted()
+        except BaseException:
+            slot.__exit__(None, None, None)
+            raise
+        self._slot = slot
+        return self._conn
+
+    def _connect_unslotted(self) -> Any:
         if self._conn is None and CiscoClient.connection_override is not None:
             self._conn = CiscoClient.connection_override(self.device)
         if self._conn is None:
@@ -176,6 +191,9 @@ class CiscoClient:
                 self._conn.disconnect()
             finally:
                 self._conn = None
+                slot, self._slot = self._slot, None
+                if slot is not None:
+                    slot.__exit__(None, None, None)
 
     # ---- typed helpers ---------------------------------------------------------
     @staticmethod

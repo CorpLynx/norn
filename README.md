@@ -210,7 +210,7 @@ peer (`follow_ha_active: true`, the default) and says so in the hop details.
 | `NORN_PANORAMA_API_KEY` | Panorama XML API key (`X-PAN-KEY` header). Used for every firewall queried through Panorama. Override with `panorama.api_key_env`. |
 | `NORN_PANOS_API_KEY` | PAN-OS XML API key for firewalls queried directly (`via: direct`). Override per device with `api_key_env`. |
 | `NORN_SCM_CLIENT_ID`, `NORN_SCM_CLIENT_SECRET`, `NORN_SCM_TSG_ID` | Strata Cloud Manager service account. |
-| standard AWS variables (`AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, SSO, ...) | Base credentials used to call `sts:AssumeRole` into each `aws.accounts[].role_arn`. |
+| standard AWS variables (`AWS_PROFILE`, `AWS_ACCESS_KEY_ID`, SSO, ...) | Base credentials used to call `sts:AssumeRole` into each `aws.accounts[].role_arn`. On EKS, Pod Identity and IRSA both work (D26). |
 | `NORN_INVENTORY`, `NORN_OUTPUT`, `NORN_CACHE_DIR` | Defaults for `--inventory`, `--output`, discovery cache location. |
 
 Check what's set (values are never printed) and test connectivity:
@@ -345,6 +345,52 @@ pass `--with-evidence`; such an HTML map shows a "contains device output: do not
 
 Set `site:` on devices in the inventory to split on-prem into named boxes such as `DC1` or
 `Branch-12`. The default is `On-prem`.
+
+## Route tables: `norn routes`
+
+`trace run` follows one flow and asks each device whether it is allowed. `norn routes` answers a different
+question: **what does every routing table say about this address or range?** It reads every IOS-XE, PAN-OS
+and AWS (VPC and Transit Gateway) table once, through the same read-only clients, guards and audit log, and
+then answers from those captures:
+
+```bash
+norn routes collect --out-dir captures                   # every table: one file per device or account/region
+norn routes lookup 10.20.1.50 captures                   # what owns it, and the best route in every table
+norn routes lookup 10.20.0.0/16 captures                 # routes equal to, inside or covering a range
+norn routes lookup 10.20.1.50 captures --from core-rtr1  # walk the tables from one of them (or from a host)
+norn routes build captures --out-file routes.html --open # one offline page: search, every table, a graph
+norn routes diff yesterday/ today/                       # what changed in the routing between two collections
+norn --demo routes build --open                          # the demo lab, collected and drawn
+```
+
+- **A route walk is not a trace.** It reads saved tables and nothing else: no ACLs, firewall policy, NAT,
+  security groups or NACLs. Its outcomes have their own words: `local` (a connected or VPC-local route),
+  `leaves` (out a gateway to something not collected), `blackhole`, `no-route`, `loop`, `unresolved`. Every
+  walk ends with the `norn trace run` command that asks the devices for real. `routes lookup` exits 0 when it
+  answered, 1 on an error and 2 on a usage error; the trace exit codes are for traces.
+- **What changed** (`routes diff BEFORE AFTER`): routes added, removed or changed (next hop, protocol, state,
+  distance and metric; a route's age is not a change), tables added or removed, and subnets, gateways or TGW
+  attachments that moved to another table. Only what both sides collected is compared: an account, region or
+  device that one side lacks is reported once as `not-collected`, and a table the collector said it could not
+  read is `not-collected`, never `table-removed`. The diff says what changed, not why.
+- **What owns an address** (AWS): instances, load balancers, endpoints, NAT gateways, RDS, Lambda and the rest,
+  from the ENIs and each instance's Name tag and state (D22). Security groups are listed by name only.
+- **Collected:** IOS-XE `show ip route` (and per VRF from `show vrf`); PAN-OS the route table of the device's
+  routing engine; AWS per account and region: VPCs, subnets, route tables, TGWs and attachments, the routes of
+  every associated TGW route table, VPN connections and gateways, peerings, NAT gateways, VPC endpoints, the
+  prefix lists routes use, ENIs and instance names. Nothing new is asked for: every call was already allowed.
+- **The page** is one self-contained file (0600) with no network access (`default-src 'none'`, scripts by hash).
+  It holds every route and internal address: share it with care. Each table shows when it was collected; the
+  header shows the oldest capture.
+- **Captures** are plain files (`*.aws.json`, `*.panos.xml`, `*.iosxe.txt`, each 0600) plus
+  `manifest.routes.json`, so `build` and `lookup` need no credentials. Saved command output and hand-assembled
+  `aws ec2 describe-...` answers load too.
+- **Limits:** a TGW route table no attachment is associated with is not shown (Norn's allowlist has no
+  `DescribeTransitGatewayRouteTables`); internet gateways are shown by id; Cisco IPv6 tables are not read (no
+  `show ipv6 route`). `docs/routes-spec.md` lists these and what each would need.
+
+A larger example, five AWS accounts in two regions with planted mistakes, is in
+`tests/fixtures/routes/multi-account/` (`norn routes build tests/fixtures/routes/multi-account/captures --open`).
 
 ## How each component is evaluated
 

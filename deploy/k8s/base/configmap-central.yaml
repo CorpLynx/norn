@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: norn-central-config
+data:
+  central.yaml: |
+    public_url: https://norn.example.internal
+    port: 8765
+    data_dir: /var/lib/norn-central
+    inventory: /etc/norn/inventory.yaml
+    auth:
+      mode: proxy-oidc
+      issuer: https://login.microsoftonline.com/<tenant-id>/v2.0
+      audience: <client-id>
+      jwks_url: https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys
+      tenant_id: <tenant-id>
+      roles_claim: roles
+      role_map: {norn.viewer: viewer, norn.operator: operator, norn.admin: admin}
+      id_claims: [oid, sub]
+      name_claims: [preferred_username, name, email]
+    console_operators: false
+    limits: {traces_per_user: 2, traces_total: 6, jobs_per_user: 3, jobs_running: 4, queue_max: 50}
+    device_slots: {ssh: 2, panos: 4}
+    retention_days: 30
+    routes_keep: 30
+    schedules:
+      - {name: routes, kind: routes.collect, at: "02:00"}
+      - {name: aws-map, kind: aws.map, every: 6h}
+      - {name: topology, kind: topology.crawl, every: 1d, enabled: false}

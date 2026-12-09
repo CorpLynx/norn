@@ -39,7 +39,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from norn import __version__, audit
@@ -78,8 +78,9 @@ PANOS_CLI = {
 }
 class App:
     def __init__(self, inv: Inventory, *, demo: bool, code_ttl: float = LOGIN_TTL, clock: Any = time.monotonic,
-                 topology: dict[str, Any] | None = None):
+                 topology: dict[str, Any] | None = None, on_trace: Callable[[dict[str, Any]], None] | None = None):
         self.inv = inv
+        self.on_trace = on_trace  # Norn Central: called with each finished history entry, in the request thread
         self.demo = demo
         if demo:
             from norn.demo import lab
@@ -218,6 +219,8 @@ class App:
             self.history[tid] = entry
             while len(self.history) > 50:
                 self.history.popitem(last=False)
+        if self.on_trace is not None:
+            self.on_trace(entry)
         return entry
 
     def trace_progress(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:

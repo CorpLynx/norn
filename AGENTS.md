@@ -11,6 +11,8 @@ and where to look next. Detail lives in `docs/`:
 | `docs/decisions.md` | wondering why something is built the way it is (and before reversing it) |
 | `docs/discovery-spec.md` | building the topology crawler (`norn topology ...`); rationale is in `docs/topology-discovery-design.md` |
 | `docs/design-guide.md` | changing the web UI: colour, type, layout, components, motion (the UI is branded "Norn") |
+| `docs/routes-spec.md` | changing `norn routes` (every route table, searched offline); D25 records what was decided |
+| `docs/central-spec.md` | changing Norn Central (`src/norn_central/`, `deploy/`): the shared multi-user Norn; D27, rules C1-C12 below |
 | `README.md` | user-facing install, configuration and command reference |
 
 ## Intent
@@ -130,6 +132,26 @@ and `--query` (JMESPath) accepted anywhere on the line.
    `<`/`>`/`&`/U+2028-escaped (`_json_for_script`). The page's CSP is `default-src 'none'`; JSON and error responses carry it too. Keep the
    viewer free of external URLs so it works offline and can't leak trace data.
 
+### Norn Central (`src/norn_central/`, `docs/central-spec.md` section 10)
+
+Norn Central is a second program: one Norn shared by a team behind single sign-on. Every rule above holds for it, and
+rule 7 is replaced there by these:
+- C1. No device request path of its own: devices only through Norn (`App` in-process, or a `norn` subprocess).
+- C2. One way in: a verified signed token on every request but `/healthz`; dev sign-in only with `--demo` on loopback;
+  plain identity headers are never trusted.
+- C3. Bind 127.0.0.1 only, no `--host`; the oauth2-proxy sidecar is the only route from outside the pod.
+- C4. Host, Origin, `X-Norn-Client`, JSON-only 64 KiB bodies in 10 s; no CORS; strict CSP on everything.
+- C5. Roles only from the token; deny by default; no default admin.
+- C6. Traces and jobs are the owner's unless shared; admin reads of private items are audited.
+- C7. Jobs run `norn` with argv from fixed templates and validated values: never a shell, a user flag or a user path;
+  environment from an allowlist.
+- C8. Every device request is audited with the actor (`audit.actor`); never tokens, cookies or credential values.
+- C9. Data at rest: directories 0700, files 0600 (SQLite too), never through a symlink.
+- C10. Hop evidence only for `map.evidence` holders, with the banner; pages escape device output, use no external URLs
+  and no browser storage.
+- C11. Per-user and total limits, device slots (`norn.limits`); 429 with `Retry-After`.
+- C12. Inventory and credentials are never edited through Norn Central.
+
 ## Status (as of 2026-11-08)
 
 - v0.4.0. It works end to end in simulation: a custom EC2 simulator for AWS (`demo/sim_aws.py`), canned Cisco, PAN-OS, Panorama and SCM
@@ -174,11 +196,21 @@ src/norn/
     server.py       stdlib HTTP server: /api/bootstrap, /api/trace, /api/trace/cancel, /api/traces[/id], /api/console
     topology.py     hop -> topology node mapping (Locator, overlay) and auto topology from an inventory
     static/app.html the single-page UI (no external assets)
+  limits.py         device slots across threads and processes (Norn Central, N1); inactive unless NORN_DEVICE_LOCK_DIR
+  routes/           `norn routes` (D25, docs/routes-spec.md): every route table read once, searched offline. Never imported
+                    by the engine. A route walk is not a trace: its outcomes are lookup.OUTCOMES, never verdicts
+    collect.py      reads every table through the usual clients into capture files (0600) + manifest.routes.json
+    parsers/        aws.py, panos.py, iosxe.py: capture files -> Snapshot (model.py); PAN-OS XML through defusedxml
+    topology.py     joins sources by next-hop address; lookup.py: LPM in every table, prefix search, route walk
+    report.py       what `routes lookup` prints; build.py: captures -> resolved snapshot, --from matching
+    diff.py         `routes diff`: two snapshots compared where both collected; unread or uncollected is never "removed"
+    render.py       one offline page: static/ (routing.js mirrors lookup.py, tests compare them; vendor/ cytoscape+klay)
   viz/
     model.py        trace JSON -> PathMap (nodes, edges with SG/NACL badges, containers, layout)
     svg.py          static self-contained SVG (icons, boxes, badges, header)
     html.py         single-file offline viewer: SVG + hop list + evidence pane, pan/zoom, deep links
   netutil.py        protocol/port tables, prefix and wildcard matching
+  aws_read.py       the AWS Describe reads the web map and `norn routes` share (one reader, D25); instances cut to D22 fields
   discovery/        learned links (D18, docs/discovery-spec.md): model, policy (`topology:`), store (topology.json), join,
                     merge, view (engine hook), plan (--dry-run), observe/ parsers + secret keep-lists, clients (discovery
                     allowlists + per-device budget), crawl (`norn topology crawl`)
@@ -196,6 +228,9 @@ src/norn/
     aws.py          AwsEnv (sessions, cached calls, lookups) + AwsWalker (SG/NACL/RT/TGW/GWLB/NAT/...)
 inventory.example.yaml   annotated inventory; real one is inventory.yaml (git-ignored)
 iam/norn-readonly-policy.json   minimal IAM policy for the per-account role
+src/norn_central/   Norn Central (D27, docs/central-spec.md): config, authn (signed tokens), authz (roles),
+                    store (SQLite), jobs (norn subprocesses), kinds (every job), scheduler, app, server, static/
+deploy/            Norn Central image, kustomize base, oauth2-proxy config, IAM (CloudFormation)
 ```
 
 ## Working on it

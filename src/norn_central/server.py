@@ -1,0 +1,399 @@
+"""HTTP for Norn Central: request checks, sign-in, permissions, routes (docs/central-spec.md 7; rules C2-C4).
+
+Binds 127.0.0.1 only. Order of failures: header checks (400, 403, 413, 415), then who (401, 403), then the route.
+In dev mode (--demo) a browser cannot send X-Norn-Dev-User when it navigates, so pages and static files are served
+without a user there; every data call still needs one.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import re
+import time
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from typing import Any, NamedTuple
+from urllib.parse import parse_qs, urlsplit
+
+from norn import audit
+from norn.errors import NornError
+from norn.web.server import BODY_DEADLINE, MAX_BODY, PAGE_CSP, BadRequest
+
+from . import authz
+from .app import ApiError, CentralApp
+from .authn import DEV_HEADER, AuthError, identify, plain_identity_headers
+from .jobs import LimitError
+from .kinds import ParamError
+
+log = logging.getLogger("norn_central.server")
+
+API_CSP = "default-src 'none'; frame-ancestors 'none'"
+CENTRAL_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+PAGES = ("jobs", "tools", "routes", "admin")
+STATIC = {"central.css": "text/css; charset=utf-8", "central.js": "text/javascript; charset=utf-8"}
+ID = r"([A-Za-z0-9_-]{1,64})"
+REASONS = {"no_role": "no role is assigned to you: ask an admin", "unknown_dev_user": "unknown user"}
+
+
+class Raw(NamedTuple):
+    """A non-JSON answer."""
+
+    body: bytes
+    ctype: str
+    csp: str = API_CSP
+    extra: tuple = ()
+    status: int = 200
+
+
+class Route(NamedTuple):
+    method: str
+    pattern: re.Pattern
+    action: str
+    name: str
+    page: bool = False  # served without a user in dev mode
+
+
+def _routes() -> list[Route]:
+    def r(method: str, path: str, action: str, name: str, page: bool = False) -> Route:
+        return Route(method, re.compile(path + "$"), action, name, page)
+
+    return [
+        r("GET", "/", "page", "root", True), r("GET", "/index.html", "page", "root", True),
+        r("GET", "/central/(" + "|".join(PAGES) + ")", "page", "page", True),
+        r("GET", "/central/static/([A-Za-z0-9._-]+)", "page", "static", True),
+        r("GET", "/routes/" + ID + "/page", "routes.view", "routes_page", True),
+        r("GET", "/api/bootstrap", "me", "bootstrap"), r("GET", "/api/me", "me", "me"),
+        r("GET", "/api/kinds", "kinds.list", "kinds"),
+        r("GET", "/api/traces", "trace.view", "traces"),
+        r("GET", "/api/traces/" + ID, "trace.view", "trace"),
+        r("GET", "/api/traces/" + ID + "/map", "trace.view", "trace_map"),
+        r("POST", "/api/trace", "trace.run", "run_trace"),
+        r("POST", "/api/trace/progress", "trace.run", "progress"),
+        r("POST", "/api/trace/cancel", "trace.cancel", "cancel"),
+        r("POST", "/api/traces/" + ID + "/share", "trace.share", "trace_share"),
+        r("POST", "/api/console", "console", "console"),
+        r("POST", "/api/jobs", "me", "job_submit"),
+        r("GET", "/api/jobs", "job.view", "jobs"),
+        r("GET", "/api/jobs/" + ID, "job.view", "job"),
+        r("POST", "/api/jobs/" + ID + "/cancel", "job.cancel", "job_cancel"),
+        r("POST", "/api/jobs/" + ID + "/share", "job.share", "job_share"),
+        r("GET", "/api/routes/snapshots", "routes.view", "snapshots"),
+        r("POST", "/api/routes/lookup", "routes.lookup", "lookup"),
+        r("POST", "/api/routes/diff", "routes.diff", "diff"),
+        r("POST", "/api/routes/pin", "routes.collect", "pin"),
+        r("GET", "/api/admin/audit", "admin.audit", "audit"),
+        r("GET", "/api/admin/schedules", "admin.schedules", "schedules"),
+        r("POST", "/api/admin/schedules/([A-Za-z0-9_.-]{1,64})/run", "admin.schedules", "schedule_run"),
+        r("GET", "/api/admin/config", "admin.config", "config"),
+    ]
+
+
+def _job_summary(job: Any) -> dict[str, Any]:
+    keys = ("id", "kind", "owner", "owner_name", "state", "created", "started", "finished", "shared", "error")
+    return {k: getattr(job, k) for k in keys}
+
+
+def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
+    cfg = capp.cfg
+    dev = cfg.auth_mode == "dev"
+    if dev:
+        hosts = {f"127.0.0.1:{cfg.port}", f"localhost:{cfg.port}"}
+        origins = {f"http://{h}" for h in hosts}
+    else:
+        hosts, origins = {urlsplit(cfg.public_url).netloc}, {cfg.public_url.rstrip("/")}
+    routes = _routes()
+    root = resources.files("norn.web").joinpath("static/app.html").read_bytes()
+    here = resources.files("norn_central").joinpath("static")
+    pages = {name: here.joinpath(f"{name}.html").read_bytes() for name in PAGES}
+    static = {name: here.joinpath(name).read_bytes() for name in STATIC}
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "norn-central"
+        sys_version = ""
+        timeout = 10  # a stalled client cannot hold a thread
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            pass  # access logs could carry ids; the audit log is the record
+
+        # ---- answers ---------------------------------------------------------------------------
+        def _send(self, status: int, body: bytes, ctype: str, csp: str = API_CSP, extra: tuple = ()) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Content-Security-Policy", csp)
+            for k, v in extra:
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, data: Any, status: int = 200, extra: tuple = ()) -> None:
+            self._send(status, json.dumps(data, default=str).encode(), "application/json", extra=extra)
+
+        def _error(self, status: int, message: str, **extra: Any) -> None:
+            self.close_connection = True  # a body we did not read must not be taken for the next request
+            self._json({"error": message, **extra}, status)
+
+        # ---- the checks ------------------------------------------------------------------------
+        def _read_body(self, length: int) -> bytes:
+            """Exactly `length` bytes within BODY_DEADLINE seconds in total."""
+            end = time.monotonic() + BODY_DEADLINE
+            chunks, got = [], 0
+            while got < length:
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise BadRequest("request body not received in time", HTTPStatus.REQUEST_TIMEOUT)
+                self.connection.settimeout(min(left, self.timeout))
+                try:
+                    part = self.rfile.read1(min(length - got, 8192))
+                except OSError:
+                    raise BadRequest("request body not received in time", HTTPStatus.REQUEST_TIMEOUT) from None
+                if not part:
+                    raise BadRequest("request body shorter than Content-Length", HTTPStatus.REQUEST_TIMEOUT)
+                chunks.append(part)
+                got += len(part)
+            return b"".join(chunks)
+
+        def _body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                data = json.loads(self._read_body(length) or b"{}")
+            except ValueError:
+                raise BadRequest("invalid JSON") from None
+            if not isinstance(data, dict):
+                raise BadRequest("JSON object expected")
+            return data
+
+        def _header_checks(self, method: str) -> bool:
+            if self.headers.get("Host") not in hosts:
+                self._error(400, "bad host")
+                return False
+            origin = self.headers.get("Origin")
+            if origin and origin not in origins:
+                self._error(403, "bad origin")
+                return False
+            if method != "POST":
+                return True
+            if self.headers.get("X-Norn-Client") != "1":
+                self._error(403, "missing X-Norn-Client header")
+                return False
+            if (self.headers.get("Content-Type") or "").split(";")[0].strip() != "application/json":
+                self._error(415, "Content-Type must be application/json")
+                return False
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY:
+                self._error(413 if length > MAX_BODY else 400, "request too large" if length > MAX_BODY
+                            else "invalid Content-Length")
+                return False
+            return True
+
+        def _identify(self, path: str) -> Any:
+            try:
+                return identify(self.headers, cfg, capp.verifier)
+            except AuthError as exc:
+                plain = plain_identity_headers(self.headers)
+                if plain or exc.status == 403 or dev:
+                    audit.event("access_denied", status="denied", reason=exc.reason, route=path,
+                                headers=",".join(plain))
+                elif exc.reason != "missing_token":
+                    audit.event("token_rejected", status="denied", reason=exc.reason)
+                self._error(exc.status, REASONS.get(exc.reason, exc.reason))
+                return None
+
+        # ---- dispatch --------------------------------------------------------------------------
+        def _handle(self, method: str) -> None:
+            split = urlsplit(self.path)
+            path = split.path
+            if path == "/healthz" and method == "GET":
+                self._send(200, b"ok\n", "text/plain; charset=utf-8")
+                return
+            if not self._header_checks(method):
+                return
+            found = None
+            for route in routes:
+                m = route.pattern.match(path)
+                if m and route.method == method:
+                    found = (route, m)
+                    break
+            if found is None:
+                known = any(r.pattern.match(path) for r in routes)
+                self._error(405 if known or method not in ("GET", "POST") else 404,
+                            "method not allowed" if known or method not in ("GET", "POST") else "not found")
+                return
+            route, m = found
+            anonymous = dev and route.page and DEV_HEADER not in {k.lower() for k in self.headers.keys()}
+            identity = None
+            if not anonymous:
+                identity = self._identify(path)
+                if identity is None:
+                    return
+            scope = (audit.actor(identity.id, identity.name, identity.role) if identity
+                     else contextlib.nullcontext())
+            with scope:
+                if identity and capp.first_seen(identity):
+                    audit.event("login_seen")
+                if identity and not authz.allowed(identity, route.action, cfg):
+                    audit.event("access_denied", status="denied", reason="forbidden", route=path)
+                    self._error(403, "not allowed")
+                    return
+                self._run(route, m, identity, parse_qs(split.query))
+
+        def _run(self, route: Route, m: re.Match, identity: Any, query: dict[str, list[str]]) -> None:
+            try:
+                body = self._body() if route.method == "POST" else {}
+                out = getattr(self, "r_" + route.name)(identity, m, query, body)
+            except ApiError as exc:
+                self._json({"error": str(exc), **exc.extra}, exc.status)
+            except BadRequest as exc:
+                self._json({"error": str(exc)}, exc.status)
+            except ParamError as exc:
+                self._json({"error": str(exc), "field": exc.field}, 400)
+            except LimitError as exc:
+                self._json({"error": str(exc)}, 429, extra=(("Retry-After", str(exc.retry_after)),))
+            except NornError as exc:
+                self._json({"error": str(exc)}, 400)
+            except Exception as exc:  # noqa: BLE001  never leak a traceback to a client
+                log.exception("request failed: %s %s", route.method, route.name)
+                self._json({"error": f"internal error: {type(exc).__name__}"}, 500)
+            else:
+                if isinstance(out, Raw):
+                    self._send(out.status, out.body, out.ctype, out.csp, out.extra)
+                elif isinstance(out, tuple):
+                    self._json(out[0], out[1])
+                else:
+                    self._json(out)
+
+        def do_GET(self) -> None:  # noqa: N802
+            self._handle(self.command)
+
+        # Anything else is answered 405 by the same checks (no CORS, ever, so no OPTIONS either).
+        do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = do_HEAD = do_GET  # noqa: N815
+
+        # ---- pages -----------------------------------------------------------------------------
+        def r_root(self, identity, m, query, body):
+            return Raw(root, "text/html; charset=utf-8", PAGE_CSP)
+
+        def r_page(self, identity, m, query, body):
+            return Raw(pages[m.group(1)], "text/html; charset=utf-8", CENTRAL_CSP)
+
+        def r_static(self, identity, m, query, body):
+            name = m.group(1)
+            if name not in STATIC:
+                raise ApiError(404, "not found")
+            return Raw(static[name], STATIC[name], CENTRAL_CSP)
+
+        def r_routes_page(self, identity, m, query, body):
+            text, csp = capp.snapshot_page(m.group(1))
+            return Raw(text.encode("utf-8"), "text/html; charset=utf-8", csp)
+
+        # ---- who and what ----------------------------------------------------------------------
+        def r_bootstrap(self, identity, m, query, body):
+            return capp.bootstrap(identity)
+
+        def r_me(self, identity, m, query, body):
+            return capp.me(identity)
+
+        def r_kinds(self, identity, m, query, body):
+            return capp.kinds_for(identity)
+
+        # ---- traces ----------------------------------------------------------------------------
+        def r_traces(self, identity, m, query, body):
+            return capp.store.list_traces(identity)
+
+        def r_trace(self, identity, m, query, body):
+            return capp.visible_trace(identity, m.group(1))
+
+        def r_trace_map(self, identity, m, query, body):
+            tid = m.group(1)
+            page = capp.path_map(identity, tid, query.get("evidence", [""])[0] == "1")
+            return Raw(page.encode("utf-8"), "text/html; charset=utf-8", API_CSP,
+                       (("Content-Disposition", f'attachment; filename="norn-path-map-{tid}.html"'),))
+
+        def r_run_trace(self, identity, m, query, body):
+            return capp.run_trace(identity, body)
+
+        def r_progress(self, identity, m, query, body):
+            return capp.trace_progress(identity, body)
+
+        def r_cancel(self, identity, m, query, body):
+            return capp.cancel_trace(identity, body)
+
+        def r_trace_share(self, identity, m, query, body):
+            return capp.share_trace(identity, m.group(1), body)
+
+        def r_console(self, identity, m, query, body):
+            return capp.console(body)
+
+        # ---- jobs ------------------------------------------------------------------------------
+        def r_job_submit(self, identity, m, query, body):
+            job = capp.submit_job(identity, body)
+            return {"id": job.id, "state": job.state}, 202
+
+        def r_jobs(self, identity, m, query, body):
+            scope = query.get("scope", ["mine"])[0]
+            if scope not in ("mine", "shared", "all"):
+                raise ApiError(400, "scope: mine, shared or all", field="scope")
+            if scope == "all" and identity.role != "admin":
+                raise ApiError(403, "not allowed")
+            return [_job_summary(j) for j in capp.store.list_jobs(identity, scope)]
+
+        def r_job(self, identity, m, query, body):
+            return capp.visible_job(identity, m.group(1)).to_dict()
+
+        def r_job_cancel(self, identity, m, query, body):
+            return capp.cancel_job(identity, m.group(1)).to_dict()
+
+        def r_job_share(self, identity, m, query, body):
+            return capp.share_job(identity, m.group(1), body).to_dict()
+
+        # ---- routes ----------------------------------------------------------------------------
+        def r_snapshots(self, identity, m, query, body):
+            return capp.snapshots()
+
+        def r_lookup(self, identity, m, query, body):
+            return capp.routes_lookup(body)
+
+        def r_diff(self, identity, m, query, body):
+            return capp.routes_diff(body)
+
+        def r_pin(self, identity, m, query, body):
+            return capp.pin_snapshot(body.get("snapshot"), body.get("pinned"))
+
+        # ---- admin -----------------------------------------------------------------------------
+        def r_audit(self, identity, m, query, body):
+            try:
+                limit = int(query.get("limit", ["200"])[0])
+            except ValueError:
+                limit = 0
+            if not 1 <= limit <= 1000:
+                raise ApiError(400, "limit: 1 to 1000", field="limit")
+            return capp.read_audit(since=query.get("since", [None])[0], limit=limit,
+                                   actor=query.get("actor", [None])[0], status=query.get("status", [None])[0])
+
+        def r_schedules(self, identity, m, query, body):
+            return capp.schedules()
+
+        def r_schedule_run(self, identity, m, query, body):
+            return capp.run_schedule(m.group(1)).to_dict(), 202
+
+        def r_config(self, identity, m, query, body):
+            return capp.config_view()
+
+    return Handler
+
+
+class CentralServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, capp: CentralApp):
+        super().__init__(("127.0.0.1", capp.cfg.port), make_handler(capp))
+        self.capp = capp

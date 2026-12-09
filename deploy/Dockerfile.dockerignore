@@ -1,0 +1,10 @@
+# BuildKit reads this file for `docker build -f deploy/Dockerfile .` (it sits next to the Dockerfile and takes the
+# place of a root .dockerignore). Paths are relative to the build context, the repository root. Keeps the context
+# small and local state out of the image: only pyproject.toml, README.md, THIRD_PARTY.md and src/ are needed.
+**
+!pyproject.toml
+!README.md
+!THIRD_PARTY.md
+!src/**
+**/__pycache__
+**/*.pyc

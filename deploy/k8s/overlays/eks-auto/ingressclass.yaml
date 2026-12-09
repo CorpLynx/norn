@@ -1,0 +1,19 @@
+apiVersion: eks.amazonaws.com/v1
+kind: IngressClassParams
+metadata:
+  name: norn-alb
+spec:
+  scheme: internal
+  certificateARNs:
+    - arn:aws:acm:<region>:<account-id>:certificate/<certificate-id>
+---
+apiVersion: networking.k8s.io/v1
+kind: IngressClass
+metadata:
+  name: norn-alb
+spec:
+  controller: eks.amazonaws.com/alb
+  parameters:
+    apiGroup: eks.amazonaws.com
+    kind: IngressClassParams
+    name: norn-alb

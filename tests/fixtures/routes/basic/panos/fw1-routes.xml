@@ -1,0 +1,12 @@
+<response status="success"><result>
+<flags>flags: A:active, ?:loose, C:connect, H:host, S:static, ~:internal, R:rip, O:ospf, B:bgp, Oi:ospf intra-area, Oo:ospf inter-area, O1:ospf ext-type-1, O2:ospf ext-type-2, E:ecmp, M:multicast</flags>
+<entry><virtual-router>default</virtual-router><destination>0.0.0.0/0</destination><nexthop>203.0.113.1</nexthop><metric>10</metric><flags>A S   </flags><age></age><interface>ethernet1/1</interface><route-table>unicast</route-table></entry>
+<entry><virtual-router>default</virtual-router><destination>10.0.0.0/30</destination><nexthop>10.0.0.2</nexthop><metric>0</metric><flags>A C   </flags><age></age><interface>ethernet1/2</interface><route-table>unicast</route-table></entry>
+<entry><virtual-router>default</virtual-router><destination>10.0.0.2/32</destination><nexthop>0.0.0.0</nexthop><metric>0</metric><flags>A H   </flags><age></age><interface></interface><route-table>unicast</route-table></entry>
+<entry><virtual-router>default</virtual-router><destination>10.20.0.0/16</destination><nexthop>10.0.0.1</nexthop><metric>20</metric><flags>A Oi  </flags><age>734</age><interface>ethernet1/2</interface><route-table>unicast</route-table></entry>
+<entry><virtual-router>default</virtual-router><destination>10.20.0.0/16</destination><nexthop>10.0.0.1</nexthop><metric>10</metric><flags>  S   </flags><age></age><interface>ethernet1/2</interface><route-table>unicast</route-table></entry>
+<entry><virtual-router>default</virtual-router><destination>10.60.0.0/16</destination><nexthop>guest</nexthop><metric>10</metric><flags>A S   </flags><age></age><interface></interface><route-table>unicast</route-table></entry>
+<entry><virtual-router>default</virtual-router><destination>10.70.0.0/16</destination><nexthop>discard</nexthop><metric>10</metric><flags>A S   </flags><age></age><interface></interface><route-table>unicast</route-table></entry>
+<entry><virtual-router>guest</virtual-router><destination>10.60.0.0/24</destination><nexthop>10.60.0.1</nexthop><metric>0</metric><flags>A C   </flags><age></age><interface>ethernet1/5</interface><route-table>unicast</route-table></entry>
+<entry><virtual-router>guest</virtual-router><destination>10.60.0.1/32</destination><nexthop>0.0.0.0</nexthop><metric>0</metric><flags>A H   </flags><age></age><interface></interface><route-table>unicast</route-table></entry>
+</result></response>

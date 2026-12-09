@@ -2,7 +2,8 @@
 the Transit Gateway between them. It is built from read-only Describe calls and has the same shape `auto_topology`
 returns (`groups`, `nodes`, `links`, `size`, `title`), so the UI draws it like any other topology.
 
-Every call goes through `AwsEnv.call` (allowlist, audit, deadline, cache); nothing here reaches boto3 directly.
+Every call goes through `AwsEnv.call` (allowlist, audit, deadline, cache); nothing here reaches boto3 directly. The
+reads it shares with `norn routes` are made by `norn.aws_read`, one reader for both.
 Everything read from AWS is text somebody else typed (Name tags, descriptions, rule descriptions): it is cleaned with
 `_s` (control characters removed, length capped) and the UI escapes it again when it draws it (rule 10). A call that
 fails is never left out silently: the account node says "could not read: <reason>" (D22).
@@ -19,12 +20,13 @@ Groups carry `parent` (the group they sit in), `kind` (aws / vpc / subnet) and a
 from __future__ import annotations
 
 import contextvars
-import re
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from norn import aws_read
+from norn.aws_read import clean as _s
 from norn.drivers.aws import AwsEnv
 from norn.inventory import Inventory
 
@@ -36,14 +38,7 @@ INET_ROW = 130  # height of the row above the accounts that holds the Internet n
 SUBNET_COLS = 3
 SUBNETS_PER_ROW = 2
 
-_CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f  ]+")
 Progress = Callable[[str], None]
-
-
-def _s(value: Any, limit: int = 120) -> str:
-    """Text from AWS made safe to carry: control characters become a space, and the length is capped."""
-    text = _CTRL.sub(" ", str(value if value is not None else "")).strip()
-    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _name(obj: dict[str, Any]) -> str:
@@ -51,12 +46,6 @@ def _name(obj: dict[str, Any]) -> str:
         if t.get("Key") == "Name" and t.get("Value"):
             return _s(t["Value"], 80)
     return ""
-
-
-def _reason(exc: BaseException) -> str:
-    code = getattr(exc, "response", {}).get("Error", {}).get("Code", "") if hasattr(exc, "response") else ""
-    msg = _s(exc, 200)
-    return _s(f"{code}: {msg}" if code and code not in msg else msg or type(exc).__name__, 200)
 
 
 # ==== reading ==================================================================================
@@ -76,26 +65,20 @@ class Region:
 
 def _read_region(env: AwsEnv, acct: str, region: str, progress: Progress | None) -> Region:
     r = Region(acct, region)
+    # The reads shared with `norn routes` (one reader, D25). Any failure is reported on the map, never fatal.
+    reading = aws_read.read(env, acct, region, ("security_groups", "instances"))
 
     def get(op: str, key: str, service: str = "ec2", **params: Any) -> list[dict[str, Any]]:
-        try:
-            return list(env.call(acct, region, op, service=service, **params).get(key, []))
-        except Exception as exc:  # noqa: BLE001 - any failure is reported on the map, never fatal
-            r.errors.append((f"{service}:{''.join(p.title() for p in op.split('_'))}", _reason(exc)))
-            return []
+        return reading.get(op, key, env, service=service, **params)
 
-    for key, op, out in (("Vpcs", "describe_vpcs", "vpcs"), ("Subnets", "describe_subnets", "subnets"),
-                         ("NetworkInterfaces", "describe_network_interfaces", "enis"),
-                         ("SecurityGroups", "describe_security_groups", "sgs"),
-                         ("RouteTables", "describe_route_tables", "rtbs"), ("NatGateways", "describe_nat_gateways", "nats"),
-                         ("VpcEndpoints", "describe_vpc_endpoints", "vpces"),
-                         ("TransitGateways", "describe_transit_gateways", "tgws"),
-                         ("TransitGatewayAttachments", "describe_transit_gateway_attachments", "tgw_atts"),
-                         ("TransitGatewayVpcAttachments", "describe_transit_gateway_vpc_attachments", "tgw_vpc_atts")):
-        r.d[out] = get(op, key)
-    # DescribeInstances is used only for each instance's Name tag and state (D22): nothing else is kept.
-    r.d["instances"] = [{"InstanceId": i.get("InstanceId"), "State": (i.get("State") or {}).get("Name"), "Name": _name(i)}
-                        for res in get("describe_instances", "Reservations") for i in res.get("Instances", [])]
+    for key, out in (("Vpcs", "vpcs"), ("Subnets", "subnets"), ("NetworkInterfaces", "enis"), ("SecurityGroups", "sgs"),
+                     ("RouteTables", "rtbs"), ("NatGateways", "nats"), ("VpcEndpoints", "vpces"),
+                     ("TransitGateways", "tgws"), ("TransitGatewayAttachments", "tgw_atts"),
+                     ("TransitGatewayVpcAttachments", "tgw_vpc_atts")):
+        r.d[out] = reading.data[key]
+    # DescribeInstances is used only for each instance's Name tag and state (D22): the reader keeps nothing else.
+    r.d["instances"] = [{"InstanceId": i.get("InstanceId"), "State": i["State"]["Name"], "Name": _name(i)}
+                        for i in reading.data["Instances"]]
     for cfg in get("describe_vpc_endpoint_service_configurations", "ServiceConfigurations"):
         if cfg.get("ServiceName"):
             r.services[cfg["ServiceName"]] = list(cfg.get("NetworkLoadBalancerArns") or [])
@@ -109,6 +92,7 @@ def _read_region(env: AwsEnv, acct: str, region: str, progress: Progress | None)
             entry["groups"].append({"tg": tg, "health": get("describe_target_health", "TargetHealthDescriptions",
                                                             service="elbv2", TargetGroupArn=tg["TargetGroupArn"])})
         r.nlb.append(entry)
+    r.errors = reading.errors
     if progress:
         n = sum(len(v) for v in r.d.values())
         progress(f"  read {acct}/{region}: {n} resources" + (f", {len(r.errors)} reads failed" if r.errors else ""))

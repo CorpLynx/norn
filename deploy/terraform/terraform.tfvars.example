@@ -1,0 +1,22 @@
+# Copy to terraform.tfvars (ignored by git) and fill in. Placeholders only.
+
+region       = "us-east-1"
+cluster_name = "norn-central"
+
+# Who administers the cluster (EKS access entries).
+admin_principal_arns = ["arn:aws:iam::111111111111:role/example-admin"]
+
+# Accounts where NornReadOnly exists. The hub role may assume nothing else.
+spoke_account_ids = ["222222222222", "333333333333"]
+# organization_id = "o-example1234"
+
+# Required when create_local_spoke_role is true; use a long random value.
+# external_id             = "replace-with-a-long-random-string"
+# create_local_spoke_role = false
+
+# Existing network instead of a new VPC:
+# vpc_id             = "vpc-0123456789abcdef0"
+# private_subnet_ids = ["subnet-aaaa1111", "subnet-bbbb2222"]
+
+# Public API endpoint for these CIDRs only (default: private).
+# public_access_cidrs = ["203.0.113.0/24"]

@@ -110,6 +110,13 @@ h1,h2,h3{margin:0}
 .sec{padding:12px 14px;border-bottom:1px solid var(--line)}
 .sec h2{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--muted)}
 #top{box-shadow:inset 0 2px 0 var(--accent-bg)}
+/* Norn Central (only when the bootstrap has `central`): nav row, user, share/map. Interface blue only, never a verdict colour. */
+#cen{order:-1;flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:12.5px}#cen[hidden]{display:none}
+#cen nav{display:flex;flex-wrap:wrap;gap:4px 14px}#cen a{color:var(--accent);text-decoration:none}#cen a:hover{text-decoration:underline}
+#cen .cgap{flex:1}#cen label.cdev{display:flex;align-items:center;gap:6px;color:var(--muted)}#cen select{font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:1px 4px}
+.sharedmk{font-size:10.5px;padding:0 6px;border:1px solid var(--accent);border-radius:99px;color:var(--accent);background:var(--tint)}
+#csec[hidden]{display:none}#csec .row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-top:6px;font-size:12px}#csec label{display:flex;align-items:center;gap:5px}#csec input{accent-color:var(--accent-bg)}
+#csec button{border:1px solid var(--accent);background:none;color:var(--accent);border-radius:5px;padding:2px 10px}#csec button:hover{background:var(--tint)}
 .lab{font-size:12px;color:var(--muted);line-height:1.45}.lab b{color:var(--text)}
 #labinfo{overflow-wrap:anywhere}#labinfo .path{font:11px/1.4 var(--mono);margin:1px 0 6px}
 #labsec h2{margin:0}#labtoggle{display:flex;align-items:center;gap:6px;width:100%;background:none;border:0;padding:2px 0;text-align:left;font:inherit;font-size:12px;font-weight:600;color:var(--muted)}
@@ -336,6 +343,7 @@ body.resizing #stage{transition:none}
     <button id="cancel" class="cancelbtn" type="button" hidden title="Cancel the running trace (Esc in the busy overlay)">Cancel</button>
     <ul id="ferrs" aria-live="polite"></ul>
   </form>
+  <div id="cen" hidden></div>
   <span class="sp"></span><span id="ver"></span><button type="button" id="helpbtn" aria-haspopup="dialog" aria-controls="help" aria-label="Legend and keyboard shortcuts" title="Legend and keyboard shortcuts (?)">?</button>
 </header>
 
@@ -344,6 +352,9 @@ body.resizing #stage{transition:none}
 <aside id="left" aria-label="Scenarios, history and legend">
   <div class="sec" id="labsec"><h2><button type="button" id="labtoggle" aria-expanded="true" aria-controls="labinfo"><span class="ch" aria-hidden="true">▾</span><span id="labtitle">About this lab</span></button></h2><div class="lab" id="labinfo"></div></div>
   <div class="sec" id="presetsec"><h2><button type="button" id="presettoggle" aria-expanded="true" aria-controls="presetbody"><span class="ch" aria-hidden="true">▾</span>Scenarios <span class="count" id="presetcount"></span></button></h2><div id="presetbody"><div id="pfilter" role="group" aria-label="Show scenarios by expected outcome"></div><div id="presets" role="group" aria-label="Scenarios"></div></div></div>
+  <div class="sec" id="csec" hidden><h2>Team</h2>
+    <div class="row"><label><input type="checkbox" id="c-share"> Share with team</label></div>
+    <div class="row"><button type="button" id="c-map" title="Download this trace's path map as a standalone HTML file">Path map</button><label id="c-evl" hidden><input type="checkbox" id="c-ev"> include evidence</label></div></div>
   <div class="sec"><h2>History</h2><div id="history"><div class="empty" style="padding:0">No traces yet.</div></div></div>
 </aside>
 
@@ -443,9 +454,14 @@ function explain(status, msg){
   if (status === 421 || status === 403) return "The server refused this page's Host/Origin. Open the exact 127.0.0.1 address printed by `norn serve`.";
   return msg || `HTTP ${status}`;
 }
+// Norn Central: S.boot.central switches on the extra UI. The demo user lives only in this variable and the URL hash (#as=), never in storage.
+const DEV = {user: null};
+const CEN = () => S.boot && S.boot.central;
+const can = perm => !CEN() || (CEN().permissions || []).includes(perm);
+const hdrs = () => ({"X-Norn-Client": "1", ...(DEV.user ? {"X-Norn-Dev-User": DEV.user} : {})});
 async function api(path, body){
   let r;
-  try { r = await fetch(path, {method: body ? "POST" : "GET", credentials: "same-origin", headers: {"X-Norn-Client": "1", ...(body ? {"Content-Type":"application/json"} : {})},
+  try { r = await fetch(path, {method: body ? "POST" : "GET", credentials: "same-origin", headers: {...hdrs(), ...(body ? {"Content-Type":"application/json"} : {})},
                                body: body ? JSON.stringify(body) : undefined}); }
   catch (e) { throw new ApiError("Cannot reach the Norn server. Is `norn serve` still running? Restart it and reload this page.", 0); }
   const data = await r.json().catch(() => ({error: `HTTP ${r.status}`}));
@@ -862,7 +878,7 @@ function loadEntry(entry, opts = {}){
   renderEvents(); $("#pmview").innerHTML = entry.map_svg + (ret ? `<div class="pmnote">Path map: forward path only. The return path is on the topology and in the event list.</div>` : ""); bindPathMap($("#pmview")); fitPm($("#pmview"));
   $$("#presets .preset").forEach(p => { const on = p.dataset.id === entry.preset; p.classList.toggle("on", on); p.setAttribute("aria-pressed", String(on)); });
   syncPresetTab(); if (!S.labTouched) setLab(false);
-  location.hash = `trace=${entry.id}`;
+  location.hash = `trace=${entry.id}` + (DEV.user ? `&as=${encodeURIComponent(DEV.user)}` : ""); shareUi();
   dimOffPath(true);
   if (opts.fillForm) fillFromTrace(t);
   if (opts.step === "last") { goto(S.steps.length - 1, false); focusPath(); }
@@ -1301,15 +1317,15 @@ function renderDevice(){
   p.classList.remove("devtab", "pmtab"); S.devShown = n ? n.id : null;
   const h = follow && S.entry && S.steps[S.k] ? S.steps[S.k].hop : null;
   if (!n) { p.innerHTML = `<p class="empty">${h ? `Hop #${esc(h.index)} (${esc(h.node)}, ${esc(h.component)}) is not a device on the map. ` : ""}`
-    + `Click a device on the topology (or Tab to it and press Enter) to see its details${S.boot.mode === "demo" ? " and open a read-only console" : ""}.</p>`; return; }
-  const devName = (n.devices || []).find(d => S.boot.devices[d]), dev = devName ? S.boot.devices[devName] : null;
+    + `Click a device on the topology (or Tab to it and press Enter) to see its details${S.boot.mode === "demo" && can("console") ? " and open a read-only console" : ""}.</p>`; return; }
+  const devName = (n.devices || []).find(d => S.boot.devices[d]), dev = devName && can("console") ? S.boot.devices[devName] : null;
   const prompt = dev ? (dev.platform === "cisco_iosxe" ? `${devName}#` : `admin@${devName}>`) : "";
   let html = `<div class="devhead"><svg viewBox="-30 -30 60 60" aria-hidden="true">${S.boot.icons[n.kind] || S.boot.icons.generic}</svg><div><h3>${esc(n.label)}</h3><div class="lab">${esc(n.sub || "")}</div></div></div>`
     + (follow ? `<p class="lab" style="margin:-4px 0 10px">Device at the current step. Click another device on the topology to inspect it instead.</p>` : "")
     + `<dl class="kv">${deviceFacts(n, dev)}</dl>${(n.detail || []).length ? detailHtml(n) : deviceAddrs(n)}${deviceHops(n)}`;
   if (dev) { const [top, bottom] = consoleHtml(devName, dev, prompt, S.console[devName] || (S.console[devName] = {lines: [], hist: [], hi: 0}));
     html = `<div class="devscroll">${html}${top}</div>${bottom}`; p.classList.add("devtab"); }
-  else if (n.kind !== "external") html += `<div class="note">${n.vpcs || n.ids ? "AWS components have no console: Norn reads them with Describe/Search API calls during a trace. Each hop's evidence shows the exact calls." : "This node represents addresses, not a managed device."}</div>`;
+  else if (n.kind !== "external" && !devName) html += `<div class="note">${n.vpcs || n.ids ? "AWS components have no console: Norn reads them with Describe/Search API calls during a trace. Each hop's evidence shows the exact calls." : "This node represents addresses, not a managed device."}</div>`;
   p.innerHTML = html;
   p.querySelectorAll("a[data-step]").forEach(a => a.onclick = e => { e.preventDefault(); const i = S.steps.findIndex(s => s.hop && s.hop.index == a.dataset.step); stop(); goto(i); setTab("hop"); });
   if (dev) { bindConsole(devName, dev, n, prompt); const d = p.querySelector(".devscroll"); if (d) d.scrollTop = keepTop; }
@@ -1365,7 +1381,7 @@ $("#presets").addEventListener("keydown", e => {
 });
 async function refreshHistory(){
   const h = await api("/api/traces").catch(() => []);
-  $("#history").innerHTML = h.length ? h.map(x => `<button type="button" class="hist" data-id="${esc(x.id)}" title="${esc(x.outcome)}"><span class="og ${esc(x.outcome)}" aria-hidden="true">${esc(OGLYPH[x.outcome] || "?")}</span><span class="sr">${esc(x.outcome)}</span><span class="lab">${esc(x.created)}</span> <span class="tt">${esc(x.title)}</span></button>`).join("")
+  $("#history").innerHTML = h.length ? h.map(x => `<button type="button" class="hist" data-id="${esc(x.id)}" title="${esc(x.outcome)}"><span class="og ${esc(x.outcome)}" aria-hidden="true">${esc(OGLYPH[x.outcome] || "?")}</span><span class="sr">${esc(x.outcome)}</span><span class="lab">${esc(x.created)}</span> <span class="tt">${esc(x.title)}</span>${CEN() ? (x.owner_name ? ` <span class="lab">${esc(x.owner_name)}</span>` : "") + (x.shared ? ` <span class="sharedmk">shared</span>` : "") : ""}</button>`).join("")
     : `<div class="empty" style="padding:0">No traces yet.</div>`;
   $$("#history .hist").forEach(el => el.onclick = async () => { try { loadEntry(await api("/api/traces/" + encodeURIComponent(el.dataset.id)), {autoplay: false, step: "last", fillForm: true}); } catch (e) { toast(e.message); } });
 }
@@ -1536,10 +1552,52 @@ function revealRow(row, mode){
   else if (top - pad < box.scrollTop) box.scrollTop = top - pad;
   else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
 }
+/* ===== N. Norn Central (N4): only with S.boot.central; nothing here runs or shows without it ===== */
+const safeHref = h => /^\/(?!\/)/.test(String(h)) ? h : "#";   // same-origin paths only
+function centralHtml(c, dev){
+  const u = c.user || {}, du = c.demo ? (c.dev_users || []) : [], as = c.demo ? "#as=" + encodeURIComponent(dev || u.name || "") : "";
+  return `<nav aria-label="Norn Central">` + (c.nav || []).map(n => `<a href="${esc(safeHref(n.href) + as)}">${esc(n.label)}</a>`).join("") + `</nav><span class="cgap"></span>`
+    + (du.length ? `<label class="cdev">Demo user <select id="cdev">` + du.map(d => `<option value="${esc(d.name)}"${d.name === (dev || u.name) ? " selected" : ""}>${esc(d.name)} (${esc(d.role)})</option>`).join("") + `</select></label>` : "")
+    + `<span class="cuser"><b>${esc(u.name)}</b> <span class="lab">${esc(u.role)}</span></span>` + (c.sign_out ? `<a href="${esc(safeHref(c.sign_out))}">Sign out</a>` : "");
+}
+async function loadBoot(){ S.boot = await api("/api/bootstrap"); S.topo = S.boot.topology; }
+function applyCentral(){
+  const c = CEN(); $("#cen").hidden = !c; if (!c) return;
+  $("#cen").innerHTML = centralHtml(c, DEV.user);
+  const pk = $("#cdev");
+  if (pk) pk.onchange = async () => {   // demo only: the picker exists only when central.demo
+    DEV.user = pk.value; const q = new URLSearchParams(location.hash.slice(1)); q.set("as", DEV.user); history.replaceState(null, "", location.pathname + "#" + q.toString());
+    try { await loadBoot(); renderLeft(); renderTopology(); renderPane(); applyCentral(); refreshHistory(); } catch (e) { toast(e.message); }
+  };
+  const run = can("trace.run");
+  $("#form").style.display = run ? "" : "none"; $("#presetsec").style.display = run && (S.boot.presets || []).length ? "" : "none";
+  shareUi();
+}
+function shareUi(){
+  const on = !!(CEN() && S.entry); $("#csec").hidden = !on; if (!on) return;
+  $("#c-share").checked = !!S.entry.shared; $("#c-evl").hidden = !can("map.evidence"); if ($("#c-evl").hidden) $("#c-ev").checked = false;
+}
+$("#c-share").onchange = async e => {
+  const cb = e.target, en = S.entry; if (!en) return;
+  try { const r = await api(`/api/traces/${encodeURIComponent(en.id)}/share`, {shared: cb.checked}); en.shared = r && typeof r.shared === "boolean" ? r.shared : cb.checked; cb.checked = en.shared; refreshHistory(); }
+  catch (x) { cb.checked = !cb.checked; toast(x.message); }
+};
+$("#c-map").onclick = async () => {   // fetch (not a link) so the identity headers go with it
+  const en = S.entry; if (!en) return;
+  try {
+    const r = await fetch(`/api/traces/${encodeURIComponent(en.id)}/map` + (can("map.evidence") && $("#c-ev").checked ? "?evidence=1" : ""), {credentials: "same-origin", headers: hdrs()});
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new ApiError(explain(r.status, d.error), r.status); }
+    const url = URL.createObjectURL(await r.blob()), a = document.createElement("a");
+    a.href = url; a.download = `norn-path-map-${en.id}.html`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+  } catch (e) { toast(e.message); }
+};
 function fatal(msg){ document.body.innerHTML = `<div class="fatal" role="alert"><b>Norn could not start.</b><p>${esc(msg)}</p></div>`; }
 async function startup(){
-  try { S.boot = await api("/api/bootstrap"); } catch (e) { fatal(e.message); return; }
-  S.topo = S.boot.topology; renderLeft(); renderTopology(); renderPane(); refreshHistory(); syncProto();
+  try { await loadBoot();
+    const as = HASH.get("as");   // dev mode only: #as=<name> picks the demo user; ignored everywhere else
+    if (as && S.boot.central && S.boot.central.demo) { DEV.user = as; await loadBoot(); }
+  } catch (e) { fatal(e.message); return; }
+  renderLeft(); renderTopology(); renderPane(); applyCentral(); refreshHistory(); syncProto();
   if ((S.topo.notes || []).length) toast(`The AWS map could not read ${S.topo.notes.length} thing${S.topo.notes.length > 1 ? "s" : ""}; the account node says what.`);
   const h = HASH;
   if (h.get("preset")) {

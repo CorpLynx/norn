@@ -297,6 +297,189 @@ def viz_render(ctx: Ctx, inputs: tuple[str, ...], out_file: str, open_map: bool,
         open_in_browser(path)
 
 
+# ===== routes ======================================================================================
+@cli.group()
+def routes() -> None:
+    """Every routing table at once: collect them, look an address up in all of them, or draw one offline page.
+
+    A route walk reads saved tables only (no ACLs, policy, NAT, security groups or NACLs). To ask whether a
+    flow is allowed, use `norn trace run`.
+
+    \b
+    norn routes collect --out-dir captures                   # every table, read-only: one file per device or region
+    norn routes build captures --out-file routes.html --open
+    norn routes lookup 10.20.1.50 captures                   # the best route in every table
+    norn routes lookup 10.20.0.0/16 captures                 # routes equal to, inside or covering a range
+    norn routes lookup 10.20.1.50 captures --from core-rtr1  # walk the tables from one of them
+    norn --demo routes build --open                          # the demo lab, collected and drawn
+    """
+
+
+def _routes_log(ctx: Ctx) -> Callable[[str], None]:
+    if ctx.output == "table" and not ctx.query:
+        return lambda m: ctx.err.print(escape(clean(m)), highlight=False)
+    return lambda m: None
+
+
+@routes.command("collect")
+@click.option("--out-dir", default="captures", show_default=True, type=click.Path(file_okay=False),
+              help="Directory for the capture files (each 0600) and manifest.routes.json.")
+@click.option("--only", multiple=True, metavar="NAME",
+              help="Only this device or AWS account (inventory name, or account id). Repeatable.")
+@click.option("--platform", "platforms", multiple=True, type=click.Choice(["aws", "panos", "iosxe"]),
+              help="Only this platform. Repeatable.")
+@pass_ctx
+def routes_collect(ctx: Ctx, out_dir: str, only: tuple[str, ...], platforms: tuple[str, ...]) -> None:
+    """Read every routing table into capture files (read-only, audited like every Norn request).
+
+    \b
+    IOS-XE: show ip route, and show ip route vrf NAME for each VRF in show vrf.
+    PAN-OS: the route table of the device's routing engine (through Panorama or directly).
+    AWS, per account and region: VPC and Transit Gateway route tables and what they point at.
+    """
+    from pathlib import Path
+
+    from norn.routes.collect import collect
+
+    results = collect(None, Path(out_dir), demo=ctx.demo, only=list(only) or None,
+                      platforms=list(platforms) or None, log=_routes_log(ctx), inv=ctx.inv)
+    if not results:
+        raise NornError("nothing to collect: the inventory lists no devices or AWS accounts for the platforms asked")
+    ctx.emit([{"Target": r.target, "Platform": r.platform, "File": r.file or "-",
+               "Status": f"FAILED: {r.error}" if r.error else "ok", "Notes": "; ".join(r.notes)} for r in results])
+    if all(r.error for r in results):
+        sys.exit(1)
+
+
+@routes.command("build")
+@click.argument("captures", nargs=-1, type=click.Path(exists=True))
+@click.option("--out-file", type=click.Path(dir_okay=False),
+              help="Page to write (.html, 0600). Default: a new private temp file.")
+@click.option("--title", default="", help="Title shown on the page. Default: the capture directory's name.")
+@click.option("--json", "json_file", type=click.Path(dir_okay=False),
+              help="Also write the normalized snapshot as JSON (0600).")
+@click.option("--open", "open_page", is_flag=True, help="Open the page in a browser.")
+@pass_ctx
+def routes_build(ctx: Ctx, captures: tuple[str, ...], out_file: str | None, title: str, json_file: str | None,
+                 open_page: bool) -> None:
+    """One offline HTML page from capture files: search, every table, the graph and route walks.
+
+    It needs no credentials and no network. The page holds every route and internal address: share it with care.
+    With --demo and no capture files, the demo lab is collected first.
+    """
+    import json
+    import tempfile
+    from pathlib import Path
+
+    from norn.routes import write_private
+    from norn.routes.build import build_snapshot
+    from norn.routes.render import write
+
+    if not captures:
+        if not ctx.demo:
+            raise click.UsageError("give capture files or directories (from `norn routes collect`), or use --demo")
+        from norn.routes.collect import collect
+
+        tmp = tempfile.mkdtemp(prefix="norn-routes-demo-")  # 0700
+        collect(None, Path(tmp), demo=True, log=_routes_log(ctx), inv=ctx.inv)
+        captures, title = (tmp,), title or "Norn demo lab"
+    snap = build_snapshot([Path(c) for c in captures], title)
+    if not snap.tables:
+        raise NornError("no routing tables found in " + ", ".join(captures)
+                        + "".join(f"; {w}" for w in snap.warnings[:5]))
+    if out_file is None:
+        fd, out_file = tempfile.mkstemp(prefix="norn-routes-", suffix=".html")  # 0600
+        os.close(fd)
+    elif Path(out_file).suffix.lower() not in (".html", ".htm"):
+        raise click.UsageError(f"{out_file}: the page must end in .html")
+    path = write(snap, Path(out_file)).resolve()
+    if json_file:
+        write_private(Path(json_file), json.dumps(snap.to_dict(), indent=1))
+    ctx.emit({"OutFile": str(path), "Devices": len(snap.devices), "Tables": len(snap.tables),
+              "Routes": sum(len(t.routes) for t in snap.tables), "Hosts": len(snap.hosts),
+              "Warnings": len(snap.warnings)})
+    if ctx.output == "table" and not ctx.query:
+        for w in snap.warnings[:20]:
+            ctx.err.print(f"[yellow]warning:[/] {escape(clean(w))}")
+        if len(snap.warnings) > 20:
+            ctx.err.print(f"... {len(snap.warnings) - 20} more, listed in the page")
+    if open_page:
+        open_in_browser(str(path))
+
+
+@routes.command("lookup")
+@click.argument("query")
+@click.argument("captures", nargs=-1, required=True, type=click.Path(exists=True))
+@click.option("--from", "start", metavar="TABLE|HOST",
+              help="Walk the tables from here: a table (id, or device/table name) or a host (address or name), "
+                   "which starts in its subnet's route table.")
+@pass_ctx
+def routes_lookup(ctx: Ctx, query: str, captures: tuple[str, ...], start: str | None) -> None:
+    """An address: what owns it and every table's best route. A CIDR: routes equal to, inside or covering it.
+
+    With --from, walk the tables hop by hop. A walk reads routing tables only; it is not a trace and says
+    nothing about whether the flow is allowed.
+    """
+    from pathlib import Path
+
+    from norn.routes import report
+    from norn.routes.build import build_snapshot, find_start
+    from norn.routes.model import address, network
+
+    ip = address(query)
+    if ip is None and ("/" not in query or network(query) is None):
+        raise click.BadParameter(f"{query!r} is not an IP address or a CIDR", param_hint="QUERY")
+    if start and ip is None:
+        raise click.UsageError("--from walks to an address, not a range")
+    snap = build_snapshot([Path(c) for c in captures])
+    if ip is None:
+        data = report.prefixes(snap, query)
+    elif start:
+        try:
+            table, start_ips = find_start(snap, start)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="--from") from None
+        data = report.walk(snap, str(ip), table, start_ips)
+    else:
+        data = report.lookup(snap, str(ip))
+    if ctx.output == "json" or ctx.query:
+        ctx.emit(data)
+        return
+    for line in report.header_lines(data, text=ctx.output == "text"):
+        ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
+    if data["Rows"]:
+        ctx.emit(data["Rows"])
+    for line in report.footer_lines(data, text=ctx.output == "text"):
+        ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+
+@routes.command("diff")
+@click.argument("before", type=click.Path(exists=True))
+@click.argument("after", type=click.Path(exists=True))
+@pass_ctx
+def routes_diff(ctx: Ctx, before: str, after: str) -> None:
+    """What changed in the routing between two captures (each a directory from routes collect, or one file).
+
+    Compares only what both sides collected: an account, region or device only one side has is reported once
+    as not collected, and a table the collector could not read is never reported as removed.
+    """
+    from pathlib import Path
+
+    from norn.routes import diff as routes_diff_mod
+    from norn.routes.build import build_snapshot
+
+    data = routes_diff_mod.diff(build_snapshot([Path(before)]), build_snapshot([Path(after)]), before, after)
+    if ctx.output == "json" or ctx.query:
+        ctx.emit(data)
+        return
+    for line in routes_diff_mod.header_lines(data, text=ctx.output == "text"):
+        ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
+    if data["Rows"]:
+        ctx.emit(data["Rows"])
+    for line in routes_diff_mod.footer_lines(data, text=ctx.output == "text"):
+        ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+
 # ===== inventory ===================================================================================
 @cli.group()
 def inventory() -> None:

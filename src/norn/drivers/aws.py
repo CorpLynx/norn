@@ -23,7 +23,7 @@ from norn.models import Evidence, Flow, Hop, Outcome, Status
 from norn.netutil import DEFAULT_EPHEMERAL_PORT, protocol_number
 from norn.discovery.observe.aws import keep_fields
 from norn.discovery.view import Unusable, declared_only, found_status_and_details
-from norn.readonly import check_aws_operation, install_aws_guard
+from norn.readonly import check_aws_operation, install_aws_base_guard, install_aws_guard
 from norn.steps import AwsAt, DeviceAt, PrismaAt, StepResult, ipv6_unknown
 
 MAX_AWS_STEPS = 40
@@ -33,7 +33,10 @@ _SESSION_POLICY_MAX = 2048  # STS limit on the packed inline session policy (cha
 
 
 def session_name() -> str:
-    """norn-<user>-<host> for CloudTrail attribution: [\\w+=,.@-], at most 64 characters."""
+    """norn-<actor> (Norn Central) or norn-<user>-<host> for CloudTrail attribution: [\\w+=,.@-], at most 64 chars."""
+    who = audit.current_actor()
+    if who and who.get("actor"):
+        return re.sub(r"[^\w+=,.@-]", "-", f"norn-{who['actor']}")[:64]
     try:
         user = os.environ.get("USER") or os.getlogin()
     except OSError:
@@ -92,7 +95,8 @@ class AwsEnv:
             import boto3  # lazy: slow import
 
             self._boto3 = boto3
-            self.base = install_aws_guard(boto3.Session())
+            # The base identity may come from a web identity token (EKS IRSA): its guard allows that one exchange (D26).
+            self.base = install_aws_base_guard(boto3.Session())
 
     def close(self) -> None:
         """Close the botocore clients this object created and drop cached sessions. Idempotent, never raises.
@@ -142,7 +146,8 @@ class AwsEnv:
             sess = self._boto3.Session(profile_name=acct.profile)
         else:
             sess = self.base
-        install_aws_guard(sess)
+        if sess is not self.base:  # the base already has its own guard; the strict one would refuse its web identity
+            install_aws_guard(sess)
         self._sessions[account_id] = sess
         return sess
 

@@ -3,6 +3,55 @@
 Short records of choices made while building norn. Each one says why it was made, so a later
 change can be judged against the original reason. Newest first.
 
+## D27. Norn Central: one shared Norn for a team (2026-12-09)
+
+The owner asked for a version of Norn that several people use at once from a central UI. It is a second program in
+this repository, `norn-central` (`src/norn_central/`, spec `docs/central-spec.md`), not a mode of `norn serve`:
+- `norn serve` keeps rule 7 (single user, loopback, one-time code). Norn Central replaces rule 7 with rules C1-C12
+  (AGENTS.md): oauth2-proxy sidecar, a verified signed token on every request, roles, owners and sharing.
+- Traces and the console run in-process through `norn.web.server.App`, which already runs traces in threads. Every
+  other command runs as a `norn ... -o json` subprocess job with a fixed argv template: exact parity with the CLI,
+  isolation, and a safe stop (reads only). Each job writes its own audit file, merged into the main log by the one
+  central process, because the rotating audit handler is not safe with several writers.
+- Norn gains four seams that leave single-user Norn unchanged: device slots across processes (`norn.limits`), the
+  actor in audit records, the actor in the AWS session name, and an `on_trace` hook plus a central mode in `app.html`.
+- `docs/auth-spec.md` (sign-in design) is folded in; Entra stays the assumed identity provider, verified as generic
+  OIDC. New dependency for Norn Central only: `PyJWT` (the `central` extra).
+- One replica in version 1 (SQLite, in-memory run state).
+
+## D26. The base identity may come from a web identity token (EKS IRSA) (2026-12-09)
+
+Approved by the owner. On EKS with IRSA, botocore turns the pod's web identity token into the base credentials with
+`sts:AssumeRoleWithWebIdentity`. Norn's guard refused that call, so Norn could not start there. EKS Pod Identity
+needed no change: its credentials come over HTTP from the node agent, which is not an API call.
+- The base session gets its own guard (`readonly.install_aws_base_guard`): the read-only allowlist plus that one
+  call. Per-account sessions (AssumeRole or a profile) keep `install_aws_guard`, which refuses it.
+- An account with no `role_arn` or `profile` reads with the base session itself, so it keeps the base guard.
+- The exchange is audited after it happens (`device: base`, `ok` or `error`), never with its token or parameters.
+- `_AWS_ALLOWED` and the IAM policy files are unchanged: the call is authorized by the hub role's trust policy, not
+  by `NornReadOnly`.
+
+## D25. `norn routes`: every route table, read once, searched offline (2026-12-09)
+route-viewer (a separate tool that already collected through Norn's clients) is folded into Norn as `norn routes`
+(`src/norn/routes/`, spec in `docs/routes-spec.md`). It answers what every table says about an address or range,
+which no trace does: a lookup in every table, a prefix search, a route walk from any table, and one offline page.
+- **A walk is not a trace.** It reads saved tables only. Its outcomes are `local`, `leaves`, `blackhole`, `no-route`,
+  `loop`, `unresolved` (never PASS/BLOCK/REACHABLE/EXITED), it has no verdict exit codes, and it ends with the
+  `norn trace run` command that asks the devices. Captures never feed the engine (tested).
+- **Owners, not rules.** Hosts come from ENIs and the D22 instance fields. Security groups are names only; the routes
+  collector no longer reads `DescribeSecurityGroups`. Rules belong to the trace and the AWS map.
+- **No guard changes.** Every request was already allowed and goes through the usual clients, audit (mode `routes`)
+  and keep-lists. The gaps this leaves (unassociated TGW route tables, internet gateway names, exact VPN tunnel joins,
+  Cisco IPv6) are listed in the spec, section 7, each needing its own approval.
+- **Page rules.** Rule 10 holds: `default-src 'none'`, every script by SHA-256 hash (no `'unsafe-inline'` script),
+  JSON escaped for `<`, `>`, `&`, U+2028/9, no external URLs, no storage APIs. Written 0600 (rule 9). The page is a
+  separate offline file, like the path maps, not a view in `norn serve`: the design guide admits UI only for the
+  trace's questions. It carries three vendored libraries (cytoscape MIT, klay EPL-1.0, cytoscape-klay MIT; licenses
+  beside them in `routes/static/vendor/`), Norn's first third-party JavaScript.
+- **Not brought over:** route-viewer's security group rule display, its AWS CLI collection script (it runs outside
+  Norn's guards; its files still load) and its moto-based tests. The route-viewer folder was then removed: Norn is the
+  only copy. Notices for the vendored libraries are in `THIRD_PARTY.md`.
+
 ## D24. Engine review: confident answers where Norn should say UNKNOWN (2026-12-04)
 A review of every engine (seven parallel reviews, each finding checked against the code and most reproduced) found no way to
 change device state or bypass a guard, but several places that gave a confident verdict on a guess. Fixed:
