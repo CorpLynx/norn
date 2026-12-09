@@ -106,6 +106,8 @@ class Edge:
 
 @dataclass
 class PathMap:
+    """The drawable map: nodes in path order (all on one horizontal line), edges between neighbours, container boxes
+    behind them, and the size. `trace` is the input, kept so the HTML viewer can embed it."""
     nodes: list[Node]
     edges: list[Edge]
     containers: list[Container]
@@ -164,6 +166,8 @@ def _inherit_vpc(hops: list[dict[str, Any]]) -> None:
 
 # ---- build -------------------------------------------------------------------------------------
 def build_map(trace: dict[str, Any]) -> PathMap:
+    """Trace dict (`TraceResult.to_dict()`) -> PathMap. Reads structured hop fields only (domain, component, location,
+    status), never summary text, and does not change the trace. The forward path only: a return trace is ignored here."""
     hops = [dict(h) for h in trace.get("Hops", [])]
     _inherit_vpc(hops)
     flow = trace.get("FinalFlow") or trace.get("Flow") or {}

@@ -1,3 +1,4 @@
+# Internal ALB through EKS Auto Mode's load balancer controller; the ACM certificate terminates TLS (fill in the ARN).
 apiVersion: eks.amazonaws.com/v1
 kind: IngressClassParams
 metadata:

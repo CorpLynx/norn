@@ -34,6 +34,7 @@ _RANK = {"local": 0, "connected": 0, "static": 1, "propagated": 2}
 
 
 def _rank(r: Route) -> tuple[int, int]:
+    """Sort key for routes of equal prefix length: lower wins. Protocols not listed rank like static."""
     return (_RANK.get(r.protocol, 1), r.distance if r.distance is not None else 0)
 
 
@@ -72,6 +73,8 @@ def best_routes(table: Table, ip: str) -> list[Route]:
     addr = address(ip)
     if addr is None:
         return []
+    # Longest prefix wins. Inactive routes are listed on the page but never match. IPv4 and IPv6 never mix. Routes of the
+    # same length are all kept (that is how equal-cost routes surface), then _rank drops the ones that lose.
     best_len = -1
     hits: list[Route] = []
     for r in table.routes:
@@ -85,13 +88,14 @@ def best_routes(table: Table, ip: str) -> list[Route]:
         elif net.prefixlen == best_len:
             hits.append(r)
     if len(hits) > 1:
+        # Several routes of one length are ECMP only if they rank the same; a static route beats a propagated one.
         top = min(_rank(r) for r in hits)
         hits = [r for r in hits if _rank(r) == top]
     return hits
 
 
 def lookup_all(snap: Snapshot, ip: str) -> list[dict[str, Any]]:
-    """Every table's answer for `ip`, most specific first."""
+    """Every table's answer for `ip`, most specific first (ties by table id, so Python and routing.js order alike)."""
     out = []
     for t in snap.tables:
         routes = best_routes(t, ip)
@@ -130,6 +134,8 @@ def prefix_search(snap: Snapshot, prefix: str, limit: int = 400) -> dict[str, An
 
 @dataclass
 class Step:
+    """One stop of a walk: a table (with the route used and its next hop) or a gateway it passed through."""
+
     node: str
     kind: str  # table | gateway
     route: str = ""
@@ -140,12 +146,16 @@ class Step:
 
 @dataclass
 class Path:
+    """One way a walk ended. A walk returns several Paths where routes are equal-cost or a gateway continues into
+    more than one table."""
+
     steps: list[Step] = field(default_factory=list)
     result: str = ""  # one of OUTCOMES
     detail: str = ""
 
 
 def describe_hop(h: NextHop) -> str:
+    """A next hop as text ("via 10.0.0.1 Gi1"). routing.js describeHop must build the same string."""
     parts = []
     if h.ip:
         parts.append(f"via {h.ip}")
@@ -161,6 +171,13 @@ def describe_hop(h: NextHop) -> str:
 
 
 def trace(snap: Snapshot, ip: str, start: str) -> list[Path]:
+    """The route walk: from table `start`, follow the best route for `ip` into the next table, gateway by gateway,
+    until every branch ends in one of OUTCOMES. Raises KeyError for an unknown start table, ValueError for a bad IP.
+
+    It is a depth-first recursion that branches on equal-cost routes and on gateways that continue into several tables.
+    It stops a branch that returns to a table it already visited ("loop"), one that is MAX_HOPS steps long ("limit"),
+    and the whole walk at MAX_PATHS paths, so a mesh of ECMP routes cannot run away. It reads tables only: it says
+    nothing about ACLs, policy, NAT or security groups. routing.js `trace` is its twin; keep them identical."""
     tables = {t.id: t for t in snap.tables}
     gateways: dict[str, Gateway] = {g.id: g for g in snap.gateways}
     devices = {d.id: d for d in snap.devices}
@@ -180,6 +197,8 @@ def trace(snap: Snapshot, ip: str, start: str) -> list[Path]:
         table_id, if_name, dev = found[0]
         return f"{devices[dev].name if dev in devices else dev} {if_name}"
 
+    # `visited` is per branch (a copy is passed down), so two equal-cost branches may both pass one table without
+    # that being reported as a loop.
     def walk(table_id: str, steps: list[Step], visited: set[str]) -> None:
         if len(paths) >= MAX_PATHS:
             return
@@ -230,10 +249,14 @@ def trace(snap: Snapshot, ip: str, start: str) -> list[Path]:
                         )
                     )
                 elif not h.to:
+                    # topology.resolve() found no table, gateway or neighbor for this next hop: say so, do not guess.
                     paths.append(Path(here, "unresolved", f"next hop {describe_hop(h)} is not in the collected data"))
                 elif h.to in tables:
                     walk(h.to, here, visited)
                 elif h.to in gateways:
+                    # A gateway may carry on into other tables (a transit gateway attachment, a NAT gateway's subnet,
+                    # a VPN whose far end was collected). `pass_through` ones continue only into a table of another
+                    # device, so a VGW does not hand traffic straight back to the VPC it came from.
                     g = gateways[h.to]
                     gstep = Step(g.id, "gateway", note=g.kind)
                     nxt = list(g.next)
@@ -241,6 +264,8 @@ def trace(snap: Snapshot, ip: str, start: str) -> list[Path]:
                         nxt = [n for n in nxt if n in tables and tables[n].device != t.device]
                     nxt = [n for n in nxt if n in tables]
                     if not nxt:
+                        # No collected table to continue into. A bare TGW attachment is "unresolved" (the data is
+                        # missing); anything else is a real exit from what was collected, so "leaves".
                         result = "leaves" if g.kind != "tgw-attachment" else "unresolved"
                         paths.append(Path(here + [gstep], result, _exit_text(g)))
                     for n in nxt:

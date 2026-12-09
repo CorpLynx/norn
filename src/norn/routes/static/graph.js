@@ -8,10 +8,13 @@
   var BOX_LABEL_BELOW = 9; // px on screen: below this, compound titles are drawn as HTML labels
   var LABEL_H = 17;
 
+  // Rough text width in px (no canvas measuring), used to size table and gateway boxes.
   function textWidth(s, px) {
     return Math.ceil(String(s).length * px * 0.62);
   }
 
+  // Snapshot model -> cytoscape elements. Groups and devices are compound parents of their tables; gateways sit
+  // inside their parent when it exists; edges whose ends are not drawn are skipped.
   function elements(m) {
     var els = [];
     var ids = {};
@@ -61,6 +64,7 @@
     return els;
   }
 
+  // Cytoscape styles from a palette. Interaction states come last, so they win over the base styles.
   function stylesheet(p, w) {
     w = w || 2;
     var platform = function (name) {
@@ -125,6 +129,8 @@
     ];
   }
 
+  // The graph view: owns the cytoscape instance, camera, tooltips and the overlay that draws box titles when zoomed
+  // out.
   function Graph(opts) {
     this.wrap = opts.wrap;
     this.labels = opts.labels;
@@ -138,6 +144,8 @@
     this.pool = new Map();
   }
 
+  // Build the elements, lay them out (klay; breadthfirst without it, cose if the layout throws), then fit the view. Called once, after the first paint, so the page shows
+  // at once on a big snapshot.
   Graph.prototype.render = function (model) {
     var self = this;
     this.model = model;
@@ -187,6 +195,7 @@
     return Math.max(2, Math.min(14, 2.5 / this.cy.zoom()));
   };
 
+  // Wire up cytoscape events: hover, tap to select, pan and zoom.
   Graph.prototype.bind = function () {
     var self = this, cy = this.cy;
     var lastTap = { id: "", at: 0 };
@@ -306,6 +315,7 @@
   };
 
   // ---- highlighting -----------------------------------------------------------------------
+  // Mark a node as selected and fade what is not connected to it; incoming and outgoing edges get their own styles.
   Graph.prototype.select = function (id) {
     var cy = this.cy;
     if (!cy) return;
@@ -328,6 +338,7 @@
     this.scheduleOverlay();
   };
 
+  // Highlight the tables a search or lookup found: strong (a real match) and weak (a default route or a cover).
   Graph.prototype.setMatches = function (strong, weak) {
     var cy = this.cy;
     if (!cy) return;
@@ -338,7 +349,8 @@
     });
   };
 
-  // A trace: the nodes it visits, in order, and the edges between consecutive ones.
+  // A route walk: the nodes it visits, in order, and the edges between consecutive ones, drawn on each path and the
+  // rest faded. null clears it.
   Graph.prototype.setPath = function (paths) {
     var cy = this.cy;
     if (!cy) return;
@@ -391,6 +403,8 @@
     else cy.viewport({ zoom: zoom, pan: pan });
   };
 
+  // Move the camera to show a bounding box, within the zoom limits and the room the detail panel leaves free
+  // (insets).
   Graph.prototype.frame = function (bb, maxZoom, animate) {
     var cy = this.cy, v = this.viewSize(), pad = 32;
     var h = v.h - (this.insets.bottom ? 0 : 44); // keep clear of the key along the bottom
@@ -427,6 +441,7 @@
   };
 
   // Selection from the list or search: move only if the node is not readable where it is.
+  // Bring a node into view without zooming in further than READ_ZOOM.
   Graph.prototype.reveal = function (id) {
     var cy = this.cy;
     var n = cy && id ? cy.getElementById(id) : null;
@@ -437,6 +452,7 @@
     if (!visible || cy.zoom() * 12 < 9) this.zoomTo(id);
   };
 
+  // Wheel zoom around the pointer.
   Graph.prototype.onWheel = function (e) {
     if (!this.cy) return;
     // About 1.2x per mouse notch, proportional on trackpads; pinch arrives as ctrl+wheel.
@@ -453,6 +469,7 @@
 
   // Mouse drags pan from anywhere, including inside the boxes (cytoscape alone will not pan a drag
   // that starts on a compound node). A press that moves less than 4px stays a click.
+  // Pan by dragging from anywhere on the canvas (mouse; touch uses cytoscape's own panning). A drag under 4 px is a click.
   Graph.prototype.onPointerDown = function (e) {
     var cy = this.cy, self = this;
     if (!cy) return;
@@ -490,6 +507,7 @@
     window.addEventListener("pointercancel", up, true);
   };
 
+  // Keyboard: arrows pan, plus and minus zoom, 0 fits the whole graph.
   Graph.prototype.onKey = function (e) {
     if (e.target !== this.wrap || e.ctrlKey || e.metaKey || e.altKey || !this.cy) return;
     var step = e.shiftKey ? 240 : 80, self = this;
@@ -520,6 +538,7 @@
     });
   };
 
+  // Draw box titles as HTML labels when the box is too small on screen for cytoscape's own text (BOX_LABEL_BELOW).
   Graph.prototype.drawOverlay = function () {
     var cy = this.cy, layer = this.labels, pool = this.pool;
     if (!cy || !this.boxes) return;

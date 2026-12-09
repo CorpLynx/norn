@@ -59,6 +59,10 @@ def _service_ok(rule: dict[str, Any], proto: str | None, port: int | None, app: 
 
 # ==== firewall =========================================================================================
 class Firewall:
+    """One lab firewall evaluating the PAN-OS commands the driver sends (FIB lookup, security and NAT policy match, interface,
+    HA and system info) from the PANOS model in lab.py. It does the matching the real device would do, so a rule change in
+    lab.py changes the answer without touching the driver."""
+
     def __init__(self, name: str, serial: str | None = None):
         self.name, self.dev, self.serial = name, PANOS[name], serial or PANOS[name]["serials"][0]
 

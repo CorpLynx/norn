@@ -58,6 +58,9 @@ def _subjects(link: Link) -> set[str]:
 
 
 def merge(found: JoinResult, inv: Inventory, previous: StoreState, run: RunRecord, now: float) -> tuple[StoreState, MergeReport]:
+    """The new store state: this run's candidate links against the declared links and the previous store, by the rules in
+    the module docstring. `now` stamps `absent_since`. Returns the state and a report of what is new, changed, confirmed,
+    in conflict, absent or removed."""
     report = MergeReport()
     answered = set(run.subjects_ok) - set(run.subjects_failed)
     prev_learned = {lk.id: lk for lk in previous.links if lk.origin != "declared"}
@@ -97,6 +100,8 @@ def merge(found: JoinResult, inv: Inventory, previous: StoreState, run: RunRecor
             report.new.append(c.id)
         out[c.id] = replace(c, absent_since=None)
 
+    # A stored link this run did not find. Absent only if everything it was learned from answered; the second such run
+    # removes it (so one flaky answer does not delete a link). A link with no recorded subjects is left alone.
     def carry(old: Link) -> Link | None:
         subjects = _subjects(old)
         if not subjects or not subjects <= answered:

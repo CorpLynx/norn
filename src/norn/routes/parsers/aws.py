@@ -73,6 +73,9 @@ class RegionData:
 
 @dataclass
 class _Index:
+    """Every capture's objects keyed by id, so a route in one account can find a transit gateway, attachment or peer
+    VPC described in another. First seen wins (setdefault), except a transit gateway, where its owner's view wins."""
+
     vpcs: dict[str, tuple[dict[str, Any], RegionData]] = field(default_factory=dict)
     subnets: dict[str, dict[str, Any]] = field(default_factory=dict)
     rtbs: dict[str, tuple[dict[str, Any], RegionData]] = field(default_factory=dict)
@@ -156,6 +159,8 @@ def name_tag(obj: dict[str, Any]) -> str:
 
 
 def build(regions: list[RegionData]) -> Snapshot:
+    """All AWS captures together -> devices (VPCs, transit gateways), tables (VPC and TGW route tables), gateways,
+    hosts, and anchors for the addresses AWS answers itself (each subnet's .1 router, VPN tunnel ends)."""
     snap = Snapshot()
     ix = _index(regions, snap)
     groups: dict[str, Group] = {}
@@ -238,6 +243,7 @@ def build(regions: list[RegionData]) -> Snapshot:
                 )
             if a.get("GatewayId"):
                 edges.append(a["GatewayId"])
+        # A main route table also serves every subnet of its VPC that has no explicit association.
         if main:
             implicit = [s for s, sub in ix.subnets.items() if sub.get("VpcId") == vpc_id and s not in ix.subnet_rtb]
             for s in implicit:
@@ -355,6 +361,8 @@ def _service_short(service: str) -> str:
     return service
 
 
+# ENI descriptions are the only hint AWS gives about who owns an ENI, so these rules match on the text AWS writes
+# ("ELB net/...", "VPC Endpoint Interface vpce-...", "AWS Lambda VPC ENI-..."); an unmatched one stays a plain ENI.
 def _owner(e: dict[str, Any], ix: _Index, nat_by_eni: dict[str, dict[str, Any]]) -> tuple[str, str, str]:
     """(host key, kind, name) for an ENI: several ENIs of one load balancer or instance are one host."""
     eni_id = e["NetworkInterfaceId"]
@@ -556,6 +564,10 @@ def _prefixes(dest: str, pl: str, ix: _Index) -> list[tuple[str, str]]:
 # ---- VPC routes -----------------------------------------------------------------------------------
 
 
+# One AWS route becomes one Route per prefix (a managed prefix list expands to its entries). The branch on the target
+# key decides what `hop.to` points at: an internet gateway, VGW or VPC endpoint becomes a Gateway; a transit gateway
+# or peering becomes the next table when it was collected, else a Gateway saying so; a NAT gateway or an appliance ENI
+# continues into the table of the subnet it sits in. A blackhole route keeps its dead target but is a discard.
 def _vpc_routes(
     r: dict[str, Any], rtb: dict[str, Any], rd: RegionData, ix: _Index, gateway: Any, snap: Snapshot
 ) -> list[Route]:
@@ -774,6 +786,9 @@ def _vpn_ips(vpn: dict[str, Any], gid: str, g: Gateway, ix: _Index, snap: Snapsh
 # ---- TGW routes -----------------------------------------------------------------------------------
 
 
+# A TGW route lists attachments; each becomes a next hop. A VPC attachment goes to the route table of its subnets (so an
+# ECMP-like list is one hop per distinct table); a VPN or peering attachment is a pass-through Gateway that continues
+# into the TGW route tables associated with that attachment, which is how a walk crosses to the far side.
 def _tgw_routes(r: dict[str, Any], tgw_id: str, ix: _Index, gateway: Any, snap: Snapshot) -> list[Route]:
     dev = f"aws:tgw:{tgw_id}"
     prefixes = _prefixes(r.get("DestinationCidrBlock", ""), r.get("PrefixListId", ""), ix)

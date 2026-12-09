@@ -39,6 +39,10 @@ PREDEFINED_SERVICES = {
 
 
 class ScmClient:
+    """Strata Cloud Manager API client: OAuth2 client-credentials token, then paged GETs, nothing else (D3).
+    Credentials come from NORN_SCM_CLIENT_ID, NORN_SCM_CLIENT_SECRET and NORN_SCM_TSG_ID. Results are cached per
+    (endpoint, params) for the run. `transport_override` is the simulation seam (below the guards)."""
+
     def __init__(self, timeout: int = 30):
         self.api_url = os.environ.get("NORN_SCM_API_URL", DEFAULT_API_URL).rstrip("/")
         self.token_url = os.environ.get("NORN_SCM_TOKEN_URL", DEFAULT_TOKEN_URL)
@@ -59,6 +63,8 @@ class ScmClient:
         self._token_expiry = 0.0
 
     def _get_token(self) -> str:
+        # Reuse the token until a minute before it expires, so a long trace never sends a request with a token that
+        # expires in flight.
         if self._token and time.time() < self._token_expiry - 60:
             return self._token
         client_id = os.environ.get("NORN_SCM_CLIENT_ID")
@@ -137,6 +143,9 @@ class ScmClient:
             raise DeviceError(f"SCM GET {endpoint}: response is not JSON") from None
 
     def get_all(self, endpoint: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """Every item of a paged listing. Stops on an empty page, on reaching `total`, or (when the API gives no total)
+        on a short page; more than MAX_PAGES pages is an error. A page without a `data` list raises: a failed read is
+        never an empty rulebase (D24)."""
         check_http_method("GET")
         key = endpoint + repr(sorted(params.items()))
         if key in self._cache:
@@ -167,6 +176,7 @@ class ScmClient:
         return items
 
     def security_rules(self, folder: str) -> list[dict[str, Any]]:
+        """Pre rules then post rules for one folder, in evaluation order, each tagged with `_position`."""
         pre = self.get_all("/config/security/v1/security-rules", {"folder": folder, "position": "pre"})
         post = self.get_all("/config/security/v1/security-rules", {"folder": folder, "position": "post"})
         return [dict(r, _position="pre") for r in pre] + [dict(r, _position="post") for r in post]
@@ -185,6 +195,10 @@ class RuleEval:
 
 
 class Resolver:
+    """Resolves the names inside a rule (address objects and groups, services, applications) against SCM objects
+    for one folder. Every method returns True, False or None; None means "cannot tell" (FQDN, dynamic group, EDL,
+    unknown object, App-ID) and must never be read as a non-match."""
+
     def __init__(self, scm: ScmClient, folder: str):
         self.scm, self.folder = scm, folder
 
@@ -327,6 +341,9 @@ def _zone_match(zone: str, zones: list[str]) -> bool:
 
 
 def evaluate_rules(rules: list[dict[str, Any]], resolver: Resolver, flow: Flow, from_zone: str, to_zone: str) -> RuleEval:
+    """First-match evaluation of SCM rules in order. A rule is skipped when any criterion is False. When none is False
+    but some are None the rule is recorded in `uncertain` and evaluation continues, so the caller knows what might have
+    matched earlier than the rule that finally did. Disabled rules are skipped; a zone mismatch needs no object reads."""
     uncertain: list[str] = []
     for rule in rules:
         if rule.get("disabled"):
@@ -360,6 +377,7 @@ def evaluate_rules(rules: list[dict[str, Any]], resolver: Resolver, flow: Flow, 
             if _list(rule, hip) != ["any"]:
                 checks[hip] = None
 
+        # One definite mismatch rules the rule out whatever the other criteria are; only then do unknowns matter.
         if any(v is False for v in checks.values()):
             continue
         unknown = [k for k, v in checks.items() if v is None]
@@ -372,6 +390,12 @@ def evaluate_rules(rules: list[dict[str, Any]], resolver: Resolver, flow: Flow, 
 
 # ---- hop evaluation -----------------------------------------------------------------
 def step(scm: ScmClient, inv: Inventory, at: PrismaAt, flow: Flow, view: Any = None) -> StepResult:
+    """Evaluate Prisma Access security policy for one flow, then follow the matching service connection.
+
+    This is a configuration read, not a live test (D2: no live API exists). Zones and the next hop come from the
+    inventory, because the config API does not expose Prisma Access routing. The flow is never rewritten. The result
+    is a `next` position (device or TGW attachment behind the service connection), or an outcome.
+    """
     cfg = inv.prisma
     assert cfg is not None
     v6 = ipv6_unknown(flow, "prisma", "prisma-access", "security policy")
@@ -394,7 +418,8 @@ def step(scm: ScmClient, inv: Inventory, at: PrismaAt, flow: Flow, view: Any = N
         from_zone = cfg.internal_zone
         folder = folder_for(dst_loc) or folder_for(src_loc)
 
-    # Routing (from the inventory; Prisma Access routing state isn't exposed by the config API).
+    # Routing (from the inventory; Prisma Access routing state isn't exposed by the config API). The service connection
+    # with the longest matching prefix wins; two with the same prefix length tie, and a tie is UNKNOWN below.
     sc_match = None
     best = None
     tied: list[Any] = []

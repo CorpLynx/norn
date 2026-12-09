@@ -65,6 +65,10 @@ def fetch_jwks_url(url: str, timeout: float = JWKS_TIMEOUT) -> dict:
 
 
 class Verifier:
+    """Checks the ID token oauth2-proxy forwards on every request (proxy-oidc mode, spec 6.2).
+
+    RS256 only, keys from the configured JWKS URL, cached. Nothing here trusts a header other than the token."""
+
     def __init__(self, oidc: OidcConfig, fetch_jwks: Callable[[str], dict] | None = None, clock=time.time):
         self.oidc = oidc
         self._fetch = fetch_jwks or fetch_jwks_url
@@ -74,6 +78,8 @@ class Verifier:
         self._lock = threading.Lock()
 
     def _key_for(self, kid: str):
+        # One lock covers the cache and the refetch limit: at most one JWKS fetch a minute, so an attacker sending
+        # random `kid` values cannot make Norn Central hammer the identity provider.
         with self._lock:
             key = self._keys.get(kid)
             if key is not None:
@@ -108,6 +114,7 @@ class Verifier:
         return keys
 
     def verify(self, token: str) -> Identity:
+        """The Identity for a valid token, else AuthError (401, or 403 `no_role`). The token is never logged."""
         if not isinstance(token, str) or not token or len(token) > MAX_TOKEN_CHARS:
             raise AuthError(401, "missing_token")
         try:
@@ -119,6 +126,7 @@ class Verifier:
             raise AuthError(401, "bad_token")
         key = self._key_for(kid)
         oidc = self.oidc
+        # The algorithm list is fixed, never read from the token's own header (blocks `alg: none` and HS256 tricks).
         try:
             claims = jwt.decode(
                 token, key, algorithms=["RS256"], audience=oidc.audience, issuer=oidc.issuer, leeway=LEEWAY,
@@ -148,6 +156,7 @@ class Verifier:
             raise AuthError(401, "bad_token")
 
     def _identity_id(self, claims: dict) -> str:
+        # The key is an immutable id claim (oid, sub), never an email or username, which an admin can reuse or change.
         for name in self.oidc.id_claims:
             value = claims.get(name)
             if isinstance(value, str) and value.strip():
@@ -179,6 +188,8 @@ def plain_identity_headers(headers: Mapping[str, str]) -> list[str]:
 
 def identify(headers: Mapping[str, str], cfg: CentralConfig, verifier: Verifier | None,
              sessions: Any = None) -> Identity:
+    """Who is calling, by the configured mode (C2): session cookie (local), dev header (dev), bearer token
+    (proxy-oidc). Raises AuthError. This is the only place identity is decided."""
     lowered = {str(k).lower(): v for k, v in headers.items()}
     if cfg.auth_mode == "local":                        # the norn_session cookie, nothing else (spec 16.4)
         if sessions is None:

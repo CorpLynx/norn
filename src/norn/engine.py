@@ -1,4 +1,9 @@
-"""Hop-by-hop orchestration across Cisco, PAN-OS, Prisma Access and AWS."""
+"""Hop-by-hop orchestration across Cisco, PAN-OS, Prisma Access and AWS.
+
+`Tracer` is the trace loop. It finds where the source lives, asks the driver for that position what it would do with
+the flow (`steps.StepResult`), and follows the answer to the next position until the path ends. The engine owns
+topology (inventory links, next-hop owners, the learned-link view); drivers only answer for one device or one cloud
+walk. `Clients` holds the lazily created, read-only connections one trace shares. See docs/dev/core.md."""
 
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ def _failure(exc: Exception) -> str:
 
 
 def _audit_kind(pos: Position, inv: Inventory) -> str:
+    """The audit `kind` (ssh|panos|scm|aws) for the transport a position is served by."""
     if isinstance(pos, DeviceAt) and pos.device in inv.devices:
         return "ssh" if inv.devices[pos.device].platform == "cisco_iosxe" else "panos"
     return "scm" if isinstance(pos, PrismaAt) else "aws"
@@ -110,6 +116,10 @@ class Clients:
 
 
 class Tracer:
+    """One trace run. A Tracer is single use: its Deadline starts in __init__, and `trace` or `trace_with_return`
+    closes the clients when done. Callbacks (`progress`, `on_event`) are for the CLI spinner and the web UI; an
+    exception in one never breaks a trace. `cancel` is the only way another thread stops a trace (D19, Deadline)."""
+
     def __init__(self, inv: Inventory, *, max_hops: int = DEFAULT_MAX_HOPS, check_return: bool = True,
                  progress: Callable[[str], None] | None = None, timeout: float | None = None,
                  cancel: CancelToken | None = None, on_event: Callable[[dict], None] | None = None,
@@ -154,6 +164,8 @@ class Tracer:
 
     # ---- locations (for map grouping) ---------------------------------------------------------------
     def device_location(self, dev: Device) -> dict[str, str]:
+        """Base `Hop.location` for a device: its AWS account/region if it has an `aws:` block, else its site.
+        `_step` merges this under whatever the driver put on each hop."""
         if dev.aws and dev.aws.account:
             acct = self.inv.account(dev.aws.account)
             loc = {"cloud": "aws", "account": acct.account_id if acct else dev.aws.account,
@@ -165,6 +177,10 @@ class Tracer:
 
     # ---- source --------------------------------------------------------------------------------
     def locate_source(self, flow: Flow, start_at: str | None) -> tuple[Position, Hop]:
+        """Decide where the trace starts, and return the first (INFO) hop saying how that was decided.
+        Order matters, most specific first: --start-at, an inventory network prefix (its gateway device), a Prisma
+        Access pool or prefix, an address a device owns, then a search of every AWS account/region for an ENI with
+        that IP. Anything else is an error: Norn does not guess where an address lives."""
         def info(summary: str, location: dict[str, str]) -> Hop:
             return Hop(domain="engine", node=flow.src, component="source", status=Status.INFO, summary=summary,
                        location=location)
@@ -203,6 +219,8 @@ class Tracer:
 
     # ---- dispatch -------------------------------------------------------------------------------
     def _step(self, pos: Position, flow: Flow) -> StepResult:
+        """Hand the flow to the driver that serves this kind of position. The engine, not the driver, adds the
+        base `location` to each hop, so every driver gets map grouping for free."""
         if isinstance(pos, DeviceAt):
             dev = self.inv.device(pos.device)
             self.progress(f"querying {dev.name} ({dev.platform})")
@@ -237,6 +255,7 @@ class Tracer:
                         "hops": [{"node": h.node, "status": h.status.value, "component": h.component} for h in new]})
 
     def _from_link_end(self, there: LinkEnd) -> Position:
+        """Turn the far end of an inventory link into the position the trace continues from."""
         if there.device:
             return DeviceAt(device=there.device, arrival_interface=there.interface, arrival_ip=there.next_hop)
         if there.aws_tgw_attachment:
@@ -256,6 +275,12 @@ class Tracer:
         return ips[0] if ips else None
 
     def _resolve_egress(self, eg: Egress, flow: Flow) -> tuple[Position | None, Outcome | None, str, Hop | None]:
+        """Where does a device's egress lead? Returns (next position, terminal outcome, reason, link/engine hop);
+        exactly one of the first two is set. The order is the rule: a link on (device, interface or next hop) wins,
+        then an AWS-hosted appliance re-enters AWS, then "connected" means REACHABLE, then a next hop owned by an
+        inventory device, and only then do we decide between EXITED and INCOMPLETE. Every branch that cannot be
+        sure (half-known link, duplicate address owners, internal next hop not in the inventory) is INCOMPLETE with
+        an UNKNOWN hop (D19, D24); EXITED needs the destination provably outside every known network."""
         dev = self.inv.device(eg.device)
         hit = self.view.from_device(eg.device, eg.interface, eg.next_hop)
         if isinstance(hit, Unusable):  # never guess: a link norn only half knows does not forward the trace
@@ -337,6 +362,7 @@ class Tracer:
 
     # ---- main loop ---------------------------------------------------------------------------------
     def trace(self, flow: Flow, start_at: str | None = None) -> TraceResult:
+        """Forward trace only. Closes the device and AWS connections when it returns."""
         return self._trace(flow, start_at, close=True)
 
     def trace_with_return(self, flow: Flow, start_at: str | None = None) -> TraceResult:
@@ -379,6 +405,10 @@ class Tracer:
             self.clients.close()
 
     def _trace(self, flow: Flow, start_at: str | None, *, close: bool) -> TraceResult:
+        """The loop. Each pass: loop check, driver step, then either a verdict, an explicit next position, or an
+        egress for `_resolve_egress`. Nothing in here raises for a device failure: the failure becomes an UNKNOWN hop
+        and the trace ends INCOMPLETE with the hops found so far (never guess, D24). `close=False` lets
+        `trace_with_return` keep the connections open for the second trace."""
         original = flow
         hops: list[Hop] = []
         warnings: list[str] = []
@@ -388,9 +418,14 @@ class Tracer:
         try:
             pos, first = self.locate_source(flow, start_at)
             hops.append(first)
+            # Each pass of this loop is one position. The cap on passes only guards against a driver that returns no
+            # hops; the user-visible limit is the number of hops in the result (checked next).
             for _ in range(self.max_hops):  # step cap: a loop guard; the real limit is len(hops) below
                 if len(hops) >= self.max_hops:
                     break
+                # Loop detection: the same position with the same (possibly NAT-rewritten) flow seen twice means
+                # the network forwards in a circle. Protocol and ports are in the key because NAT or a different
+                # port can legitimately revisit a device (D24).
                 key = f"{pos!r}|{flow.src}|{flow.dst}|{flow.protocol}|{flow.src_port}|{flow.dst_port}"
                 if key in visited:
                     outcome, reason = Outcome.BLOCKED, f"forwarding loop: {pos} visited twice"
@@ -417,6 +452,8 @@ class Tracer:
                 self._emit_hops(res.hops)
                 warnings.extend(res.warnings)
                 flow = res.flow
+                # A driver ends the trace (outcome), names the next position itself (AWS to device, Prisma to a link,
+                # GWLB resume), or reports an egress and leaves "where does that go" to the engine.
                 if res.outcome:
                     outcome, reason = res.outcome, res.reason
                     break
@@ -459,6 +496,7 @@ class Tracer:
             if close:
                 self.clients.close()
 
+        # Everything below runs after the loop: cancel handling, the never-guess downgrade, numbering the hops.
         if cancelled:  # keep the hops found so far; never a verified result
             self.cancel.cancel()
             outcome, reason = Outcome.INCOMPLETE, "cancelled by user"

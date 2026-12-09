@@ -430,6 +430,10 @@ const FLOW_N = 6, FLOW_V = 0.14, FLOW_REVEAL = 600; // packets per edge, px per 
 const SEV = {BLOCK:4, UNKNOWN:3, WARN:2, PASS:1, INFO:0};
 const GLYPH = {PASS:"✓", BLOCK:"✕", WARN:"!", UNKNOWN:"?", INFO:"i"};
 const OGLYPH = {REACHABLE:"✓", BLOCKED:"✕", EXITED:"↗", INCOMPLETE:"?"};
+// The one state object. boot: the /api/bootstrap answer (topology, presets, devices, central); topo/nodes/links: the topology
+// and its nodes and links by id; entry: the trace being shown (a history entry from the server); steps: that entry's playback
+// steps (see loadEntry); k: the current step (-1 before one is picked); ft: animation clock in ms; hn: hop index -> node id
+// for both directions; live: progress of a trace still running; runId: that trace's id (what cancel sends).
 const S = {boot:null, topo:null, nodes:{}, links:{}, bend:{}, entry:null, steps:[], k:-1, playing:false, timer:null, anim:null, running:false,
            sel:null, tab:"hop", view:"topo", scale:1, tx:0, ty:0, console:{}, ft:0, born:{f:{}, r:{}}, fl:null, frozen:false, rv:null, touched:new Set(), hn:{}};
 const PKT_RET = {PASS:"#0b7285", WARN:"#d9971c", UNKNOWN:"#6d3fc0", BLOCK:"#c62828", INFO:"#2f5bd8"};   // return stream colours (teal family)
@@ -869,6 +873,9 @@ function loadEntry(entry, opts = {}){
   const t = entry.trace, ov = entry.overlay;
   const rov = entry.return_overlay, ret = t.Return;
   S.hn = {...ov.hop_nodes, ...(rov ? rov.hop_nodes : {})};   // hop numbers are unique across both directions
+  // One playback step per hop, in order: forward hops, then (with a return trace) the return hops. `pidx` is the hop's place
+  // on its direction's overlay path. A final step with no hop moves the packet onto the destination node when the trace
+  // reached it. Hop numbers are unique across both directions, so S.hn can hold them together.
   S.steps = t.Hops.map(h => ({hop: h, pidx: ov.step_index[String(h.index)] ?? 0, dir: "f"}));
   const lastIdx = S.steps.length ? S.steps[S.steps.length - 1].pidx : 0;
   if (ov.dest.reached && ov.path.length - 1 > lastIdx) S.steps.push({hop: null, pidx: ov.path.length - 1, final: true, dir: "f"});
@@ -1487,6 +1494,8 @@ function ip4(s){ const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s
   const o = m.slice(1).map(Number); return o.some(x => x > 255) ? null : ((o[0] << 24) >>> 0) + (o[1] << 16) + (o[2] << 8) + o[3]; }
 function inCidr(ip, cidr){ const [net, bits] = String(cidr).split("/"), n = ip4(net), b = +bits; if (n === null || !(b >= 0 && b <= 32)) return false;
   const mask = b === 0 ? 0 : (0xffffffff << (32 - b)) >>> 0; return ((ip & mask) >>> 0) === ((n & mask) >>> 0); }
+// Score each node against the query: a node's own address 100, an exact name 90, a name prefix 70, a substring 40, a prefix
+// that contains the address 10 plus its length (longest wins). Top 8 by score.
 function findNodes(q){
   q = q.trim(); if (!q || !S.topo) return [];
   const ip = ip4(q), low = q.toLowerCase(), out = [];
@@ -1556,7 +1565,7 @@ function revealRow(row, mode){
   else if (top - pad < box.scrollTop) box.scrollTop = top - pad;
   else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
 }
-/* ===== N. Norn Central (N4): only with S.boot.central; nothing here runs or shows without it ===== */
+/* ===== P. Norn Central (N4): only with S.boot.central; nothing here runs or shows without it ===== */
 const safeHref = h => /^\/(?!\/)/.test(String(h)) ? h : "#";   // same-origin paths only
 function centralHtml(c, dev){
   const u = c.user || {}, du = c.demo ? (c.dev_users || []) : [], as = c.demo ? "#as=" + encodeURIComponent(dev || u.name || "") : "";
@@ -1606,6 +1615,8 @@ async function startup(){
   } catch (e) { fatal(e.message); return; }
   renderLeft(); renderTopology(); renderPane(); applyCentral(); refreshHistory(); syncProto();
   if ((S.topo.notes || []).length) toast(`The AWS map could not read ${S.topo.notes.length} thing${S.topo.notes.length > 1 ? "s" : ""}; the account node says what.`);
+  // Deep links: #preset=<id>[&step=<n>][&node=<id>] runs that scenario again (demo); #trace=<id> reopens a trace from the
+  // server's history (loadEntry writes this hash after each trace). Neither carries a secret.
   const h = HASH;
   if (h.get("preset")) {
     const p = S.boot.presets.find(x => x.id === h.get("preset"));

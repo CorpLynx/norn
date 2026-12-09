@@ -54,6 +54,11 @@ def _last_at(hhmm: str, now: float) -> float:
 
 
 class Scheduler:
+    """A thread that wakes every `wake` seconds and submits due schedules as the system identity (spec 8.5).
+
+    State per schedule (last run, last job, status) is kept in the store, so a restart does not forget when a
+    schedule last ran. `tick` is one pass and is what the tests call."""
+
     def __init__(self, schedules: Iterable[Any], runner: JobRunner, store: Store, *,
                  enabled: Callable[[Any], bool] = lambda s: True, clock: Callable[[], float] = time.time,
                  identity: Any = None, wake: float = WAKE):
@@ -100,6 +105,7 @@ class Scheduler:
         if _get(sched, "enabled", True) is False or not self.enabled(sched):
             self._note(name, "skipped: disabled")
             return None
+        # Never overlap: while the last job is queued or running, a due turn is skipped (and the skip is recorded).
         now = self.clock()
         state = self.store.schedule_state(name)
         last_job = self.store.get_job(state["last_job"]) if state.get("last_job") else None

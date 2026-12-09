@@ -70,6 +70,12 @@ def _event(name: str, **fields: Any) -> None:
 
 
 class JobRunner:
+    """Queue and run `norn` subprocess jobs (spec 8). `submit` validates and queues; worker threads run each job.
+
+    One job is one `[python -m norn, -o, json, <kind's fixed argv>]` process in its own directory and process group,
+    with an allowlisted environment. When it ends its audit file is merged, then the kind's `on_done` hook runs.
+    A restart fails whatever was queued or running (`start`): run state is not recovered (one replica, spec 14)."""
+
     def __init__(self, store: Store, kinds: Mapping[str, Any], *, data_dir: Path, base_argv: list[str],
                  inventory_env: Iterable[str] = (), limits: Any, validate: Callable[[Any, dict], dict] | None = None,
                  on_done: Callable[[JobRecord, Any, JobContext], None] | None = None,
@@ -163,12 +169,15 @@ class JobRunner:
                 self._finish(item[0], "failed", error="internal error")
 
     def _env(self, job: JobRecord, role: str, job_dir: Path) -> dict[str, str]:
+        # Allowlist, not blocklist (C7): the server's own variables (OIDC settings, NORN_CENTRAL_*) must never reach a
+        # job. What passes: PATH/LANG/TZ, AWS_*, NORN_* config, and the variables the inventory names as credentials.
         src = self.env if self.env is not None else os.environ
         out: dict[str, str] = {}
         for name, value in src.items():
             if (name in _PLAIN_ENV or name.startswith("AWS_") or name in self.inventory_env
                     or (name.startswith("NORN_") and name not in _DROPPED_ENV and not name.startswith("NORN_CENTRAL_"))):
                 out[name] = value
+        # Set last so nothing inherited can override them: the audit file and actor fields, the shared device slots.
         out.update({
             "HOME": str(job_dir),
             "NORN_AUDIT_LOG": str(job_dir / "audit.jsonl"), "NORN_AUDIT_ACTOR": job.owner_name,
@@ -196,6 +205,7 @@ class JobRunner:
             _private_dir(job_dir)
             output = kind.output_for(job.params)
             argv = [*self.base_argv, "-o", output, *kind.argv(job.params, ctx)]
+            # A list with shell=False (C7); start_new_session so a timeout or cancel can kill the whole group.
             proc = subprocess.Popen(argv, cwd=job_dir, env=self._env(job, role, job_dir), shell=False,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     start_new_session=True)
@@ -207,6 +217,10 @@ class JobRunner:
 
     def _supervise(self, proc: subprocess.Popen, kind: Any, output: str,
                    cancel: threading.Event) -> tuple[str, dict[str, Any]]:
+        """Run until the process exits, is cancelled, times out or prints too much. Returns (state, job fields).
+
+        Two reader threads drain the pipes so a chatty job cannot block; stdout is capped at STDOUT_CAP and only the
+        last STDERR_TAIL bytes of stderr are kept."""
         out = bytearray()
         err = bytearray()
         overflow = threading.Event()

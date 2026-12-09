@@ -1,3 +1,4 @@
+# Strategic-merge deletes: drop the sidecar, its volumes, and the proxy ConfigMap and Secret from the base.
 apiVersion: apps/v1
 kind: Deployment
 metadata:

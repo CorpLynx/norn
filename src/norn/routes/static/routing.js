@@ -7,6 +7,7 @@
   // ---- addresses: {v: 4|6, n: BigInt} --------------------------------------------------------
   var V4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
+  // Dotted quad -> BigInt, or null. A leading zero (010.0.0.1) is refused, as Python's ipaddress does.
   function parseV4(text) {
     var m = V4.exec(text);
     if (!m) return null;
@@ -19,6 +20,8 @@
     return n;
   }
 
+  // IPv6 text -> BigInt, or null: zone cut off, one "::" expanded, an IPv4 tail read as two groups. BigInt because
+  // 128 bits do not fit a Number.
   function parseV6(text) {
     text = text.split("%")[0].toLowerCase();
     if (!/^[0-9a-f:.]+$/.test(text) || text.indexOf(":") < 0) return null;
@@ -47,6 +50,7 @@
     return n;
   }
 
+  // Text -> {v: 4|6, n: BigInt}, or null. All address maths in this file works on that shape.
   function parseIP(text) {
     if (typeof text !== "string") return null;
     text = text.trim();
@@ -60,6 +64,8 @@
     return v === 4 ? 32 : 128;
   }
 
+  // "addr/len" -> {v, len, n: network address, hi: the top len bits}. Host bits are cleared, like
+  // ip_network(strict=False).
   function parsePrefix(text) {
     if (typeof text !== "string") return null;
     var parts = text.trim().split("/");
@@ -72,6 +78,8 @@
     return { v: ip.v, len: len, n: (ip.n >> shift) << shift, hi: ip.n >> shift };
   }
 
+  // Canonical text; must equal Python's str(ip_address) (tests/test_routes_js_parity.py checks it). Route walk and
+  // lookup keys use it.
   function formatIP(ip) {
     if (ip.v === 4) {
       return [24n, 16n, 8n, 0n].map(function (s) { return String(Number((ip.n >> s) & 255n)); }).join(".");
@@ -92,11 +100,14 @@
     return hex.slice(0, best).join(":") + "::" + hex.slice(best + bestLen).join(":");
   }
 
+  // True if the address is inside the prefix (same family, same top bits).
   function contains(prefix, ip) {
     return prefix.v === ip.v && ip.n >> BigInt(bits(ip.v) - prefix.len) === prefix.hi;
   }
 
   // ---- the model --------------------------------------------------------------------------
+  // Index a snapshot once: tables, devices, gateways, hosts by id, and by address, plus owners (interface addresses)
+  // and incoming next hops. Parses every prefix into route._p.
   function prepare(snap) {
     var m = {
       snap: snap,
@@ -149,6 +160,8 @@
   }
 
   var RANK = { local: 0, connected: 0, static: 1, propagated: 2 };
+  // Tie-break among routes of one prefix length: local/connected, then static, then propagated, then the distance.
+  // Same as _rank in lookup.py.
   function rank(r) {
     var p = r.protocol in RANK ? RANK[r.protocol] : 1;
     return [p, r.distance == null ? 0 : r.distance];
@@ -158,6 +171,8 @@
     return x[0] - y[0] || x[1] - y[1];
   }
 
+  // Longest-prefix match in one table. Same rules as best_routes in lookup.py: inactive routes never match, the
+  // longest prefix wins, and equal-length routes that rank the same are all returned (equal-cost).
   function bestRoutes(table, ip) {
     var bestLen = -1, hits = [];
     for (var i = 0; i < table.routes.length; i++) {
@@ -173,6 +188,7 @@
     return hits;
   }
 
+  // Every table's best routes for an address, most specific first, ties by table id (the Python order).
   function lookupAll(m, ip) {
     var out = [];
     m.tableList.forEach(function (t) {
@@ -183,6 +199,8 @@
     return out;
   }
 
+  // Next hop as text. Must build the same string as describe_hop in lookup.py: it is part of what the parity test
+  // compares.
   function describeHop(h) {
     var parts = [];
     if (h.ip) parts.push("via " + h.ip);
@@ -195,6 +213,8 @@
 
   var MAX_HOPS = 32, MAX_PATHS = 8;
 
+  // Wording for a walk that leaves the collected data through a gateway. A "%" is replaced by the gateway name, else
+  // the name is appended. Mirrors _exit_text in lookup.py.
   var EXIT_TEXT = {
     igw: "leaves AWS through internet gateway ",
     eigw: "leaves AWS through egress-only internet gateway ",
@@ -209,12 +229,14 @@
     pcx: "crosses peering % into a VPC that was not collected",
     "tgw-attachment": "enters transit gateway via ",
   };
+  // Text for a gateway exit; falls back to "reaches <kind> <name>" for kinds not listed.
   function exitText(g) {
     var t = EXIT_TEXT[g.kind];
     if (!t) return "reaches " + g.kind + " " + g.name;
     return t.indexOf("%") >= 0 ? t.replace("%", g.name) : t + g.name;
   }
 
+  // Readable names for host kinds. Mirrors HOST_KINDS in lookup.py.
   var HOST_KINDS = {
     instance: "EC2 instance", nlb: "network load balancer", alb: "application load balancer",
     gwlb: "gateway load balancer", elb: "classic load balancer", "gwlb-endpoint": "gateway load balancer endpoint",
@@ -226,8 +248,10 @@
     return x.name === label ? x.name : x.name + ", " + label;
   }
 
+  // Device tables are mostly called "default"; nameOf prefixes them with their device ("fw-dc1 / default").
   var DEVICE_TABLES = { vrf: 1, "virtual-router": 1, "logical-router": 1 };
   // Device tables are mostly called "default": name them with their device ("fw-dc1 / default").
+  // A readable label for any node id.
   function nameOf(m, id) {
     var t = m.tables[id];
     if (t && DEVICE_TABLES[t.kind] && m.devices[t.device]) return m.devices[t.device].name + " / " + t.name;
@@ -236,6 +260,10 @@
   }
 
   // -> [{steps: [{node, kind, route, protocol, via, note}], result, detail}]
+  // The route walk, a line-for-line twin of trace() in lookup.py: depth-first, branching on equal-cost routes and
+  // gateways, ending each branch in local, leaves, blackhole, no-route, loop, unresolved or limit. It reads tables
+  // only and says nothing about ACLs, policy, NAT or security groups. Change both together; the parity test compares
+  // result, node list and detail text.
   function trace(m, ipText, start) {
     var ip = typeof ipText === "string" ? parseIP(ipText) : ipText;
     if (!ip) throw new Error("not an IP address");
@@ -250,6 +278,8 @@
       return (d ? d.name : found[0].device) + " " + found[0].interface;
     }
 
+    // One table of the walk. `visited` is copied per branch, so two equal-cost branches may both pass a table without
+    // that being a loop.
     function walk(tid, steps, visited) {
       if (paths.length >= MAX_PATHS) return;
       var t = m.tables[tid];
@@ -317,6 +347,7 @@
 
   // ---- search -----------------------------------------------------------------------------
   // "10.1.2.3" -> ip, "10.1.0.0/16" -> prefix, anything else -> text.
+  // What the search box holds: an IP (lookup), a prefix (prefix search) or free text.
   function classify(query) {
     var q = (query || "").trim();
     if (!q) return { kind: "empty" };
@@ -328,6 +359,7 @@
   }
 
   // Routes equal to, inside, or covering a prefix.
+  // Routes equal to, inside or covering a prefix. Same as prefix_search in lookup.py.
   function prefixSearch(m, p, limit) {
     var out = { exact: [], within: [], covering: [], total: 0 };
     limit = limit || 400;
@@ -349,6 +381,7 @@
     return out;
   }
 
+  // Free-text search over names, ids, kinds, addresses and route text. Every term must match.
   function textSearch(m, terms, limit) {
     limit = limit || 300;
     function hit(s) {
@@ -385,6 +418,7 @@
     return { nodes: nodes.slice(0, limit), nodeTotal: nodes.length, routes: routes, routeTotal: routeTotal };
   }
 
+  // What other scripts (and the Node parity test) can call.
   var api = {
     parseIP: parseIP, parsePrefix: parsePrefix, formatIP: formatIP, contains: contains,
     prepare: prepare, bestRoutes: bestRoutes, lookupAll: lookupAll, trace: trace, describeHop: describeHop,

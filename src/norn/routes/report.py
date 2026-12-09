@@ -9,6 +9,7 @@ from .model import Snapshot, address
 
 
 def _labels(snap: Snapshot) -> dict[str, str]:
+    """id -> readable name for devices, gateways and tables ("fw-dc1/default"); diff.py uses it too."""
     devices = {d.id: d.name for d in snap.devices}
     return {
         **devices,
@@ -30,6 +31,8 @@ def owners(snap: Snapshot, ip: str) -> list[dict[str, Any]]:
 
 
 def lookup(snap: Snapshot, ip: str) -> dict[str, Any]:
+    """Longest-prefix match of one address in every table. `NoRoute` lists the tables with no match, which is the
+    answer to "which tables cannot reach this"."""
     labels = _labels(snap)
     tables = {t.id: t for t in snap.tables}
     rows = [{"Table": labels[h["table"]], "Prefix": r.prefix, "Protocol": r.protocol,
@@ -61,6 +64,8 @@ def ask_command(ip: str, start_ips: list[str]) -> str:
 
 
 def walk(snap: Snapshot, ip: str, table: str, start_ips: list[str]) -> dict[str, Any]:
+    """A route walk as data. `Ask` is the `norn trace run` command that asks the devices; the walk itself is never a
+    verdict (D25), so it always carries that command and a note that only routing tables were read."""
     labels = _labels(snap)
     paths = []
     for p in trace(snap, ip, table):

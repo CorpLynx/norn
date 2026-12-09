@@ -43,6 +43,10 @@ def expand_abbreviations(cmd: str) -> str | None:
 
 
 class SimConnection:
+    """Stands in for the Netmiko connection inside `CiscoClient` (the `connection_override` seam): the driver sends its
+    commands to `send_command`, after its own allowlist check, and parses what comes back with ntc-templates as usual.
+    A command the simulator does not know gets an IOS-style "% Invalid input" answer, like a real router."""
+
     def __init__(self, name: str):
         self.name = name
         self.dev = CISCO[name]

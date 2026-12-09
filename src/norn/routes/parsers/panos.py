@@ -42,6 +42,9 @@ def looks_like(text: str) -> bool:
 
 
 def parse(text: str, source: str = "", name_hint: str = "") -> Snapshot:
+    """One firewall capture (a collector bundle or a single answer) -> a Snapshot with one device. Legacy routing gives
+    one table per virtual router, Advanced Routing one per logical router. `show interface all` says which router each
+    interface forwards in (`fwd`); without it the connected routes still name the firewall's own addresses."""
     root = SafeET.fromstring(text)
     answers: list[tuple[str, ET.Element]] = []
     device_name = ""
@@ -173,6 +176,9 @@ def _interfaces(result: ET.Element) -> list[dict[str, Any]]:
 
 
 def _legacy_route(entry: ET.Element, routers: set[str]) -> Route | None:
+    """One `<entry>` of the legacy table. Flags give the protocol (first matching letter) and whether it is active (A);
+    only active routes match a lookup. An ECMP route is one entry per path, each flagged E, so they surface together
+    as equal-cost in best_routes(). A next hop that is a virtual router name is a route into another router."""
     dest = (entry.findtext("destination") or "").strip()
     net = network(dest)
     if net is None:
@@ -213,6 +219,7 @@ def _legacy_route(entry: ET.Element, routers: set[str]) -> Route | None:
     )
 
 
+# The Advanced Routing Engine answers with FRR-style JSON inside the XML; `selected`/`installed` mark the route in use.
 def _advanced_routes(doc: Any) -> list[tuple[str, list[Route]]]:
     """FRR-style JSON: {logical-router: {prefix: [route, ...]}} or just {prefix: [route, ...]}."""
     if not isinstance(doc, dict):

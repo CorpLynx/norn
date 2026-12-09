@@ -1,3 +1,4 @@
+# Immutable tags: a tag can never be silently re-pointed at a different image, so the overlay's tag means one thing.
 resource "aws_ecr_repository" "norn_central" {
   name                 = var.ecr_repository_name
   image_tag_mutability = "IMMUTABLE"

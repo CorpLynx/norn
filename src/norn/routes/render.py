@@ -18,6 +18,7 @@ from pathlib import Path
 from . import write_private
 from .model import Snapshot
 
+# Order matters: each file uses the globals the ones before it set (RVTheme, RVRouting, RVGraph), and app.js runs last.
 SCRIPTS = [
     "vendor/cytoscape.min.js",
     "vendor/klay.js",
@@ -51,6 +52,7 @@ def render(snap: Snapshot) -> str:
     scripts = []
     hashes = []
     for name in SCRIPTS:
+        # Escape first, hash after: the CSP hash must be of the exact text that ends up in the page.
         body = _asset(name).replace("</script", "<\\/script")
         digest = base64.b64encode(hashlib.sha256(body.encode("utf-8")).digest()).decode()
         hashes.append(f"'sha256-{digest}'")

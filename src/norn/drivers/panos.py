@@ -32,6 +32,8 @@ from norn.steps import DeviceAt, Egress, StepResult, ipv6_unknown
 
 log = logging.getLogger("norn")
 
+# Security-rule actions that let a flow through. Anything else (deny, drop, reset-*) is a BLOCK; a rule whose action
+# could not be read is UNKNOWN (see _policy_result).
 ALLOW_ACTIONS = {"allow"}
 
 
@@ -95,7 +97,8 @@ class XmlApi:
         self.urls = [f"https://{h}{':' + str(port) if port else ''}/api/" for h in hosts]
         self.key_env = key_env
         self.timeout = timeout
-        # Simulation seam (demo lab, tests): factory(XmlApi) -> object with .post(url, data, headers, timeout, allow_redirects).
+        # session_override (class attribute above) is the simulation seam: factory(XmlApi) -> object with
+        # .post(url, data, headers, timeout, allow_redirects). It sits below check_panos_request, so the guard still runs.
         self._verify_tls = verify_tls
         self._own_session: Any = None  # a requests.Session this class created (never a seam-provided one)
         self.session = self._new_session()
@@ -127,6 +130,9 @@ class XmlApi:
             pass
 
     def request(self, params: dict[str, str], label: str, source: str | None = None) -> Any:
+        """The only way out of this class: guard check (refusals are audited), per-run cache, POST, audit.
+        `label` is what the evidence shows; `source` names the firewall when this API is Panorama's, shared by
+        several firewalls (the cache key includes `target`, so their answers do not mix)."""
         who = source or self.label
         what = params.get("cmd") or f"config {params.get('action')} {params.get('xpath')}"
         if "target" in params:
@@ -154,6 +160,8 @@ class XmlApi:
         errors = []
         if self.session is None:
             self.session = self._new_session()
+        # self.urls has one entry, or two for a Panorama HA pair (peer_host). The second is tried only when the first
+        # gives no HTTP response at all; an HTTP error from the first is an answer and is not retried elsewhere.
         for url in self.urls:  # second URL = Panorama HA peer
             for _attempt in (1, 2):  # one retry on a timeout; safe because check_panos_request allows reads only
                 if self.deadline:
@@ -180,6 +188,8 @@ class XmlApi:
             root = SafeET.fromstring(resp.content)
         except Exception:
             raise DeviceError(f"{self.label}: non-XML response (HTTP {resp.status_code})") from None
+        # Evidence is recorded before the status check so a failing reply is still shown with --verbose. 4000 chars
+        # is the per-item cap for PAN-OS (AGENTS.md rule 9).
         text = ET.tostring(root, encoding="unicode")
         self.evidence.append(Evidence(source or self.label, label, text[:4000]))
         if root.get("status") != "success":
@@ -189,6 +199,7 @@ class XmlApi:
 
 
 def direct_api(device: Device) -> XmlApi:
+    """The XmlApi for a firewall reached on its own management address (`via: direct`)."""
     return XmlApi(device.name, [device.host or ""], device.port, device.api_key_env, device.verify_tls)
 
 
@@ -268,6 +279,8 @@ class PanosClient:
                 return name
         return None
 
+    # `router` is a virtual router (legacy routing) or a logical router (advanced routing); routing_engine on the
+    # device picks which op tree is sent. Both are allowed by check_panos_request.
     def fib_lookup(self, router: str, ip: str) -> FibResult | None:
         """None = confirmed no route (empty result or a discard route). Any other unexpected reply raises."""
         ipaddress.ip_address(ip)
@@ -287,6 +300,7 @@ class PanosClient:
         if not interface or nh_type not in ("ip", "0", ""):
             raise DeviceError(f"{self.device.name}: fib-lookup for {ip} reply not understood "
                               f"(next-hop type {nh_type!r}, interface {interface!r})")
+        # A next hop equal to the destination, or 0.0.0.0, means "directly connected": the FIB names the interface only.
         nh_ip = (result.findtext("ip") or "").strip()
         next_hop = nh_ip if nh_type == "ip" and nh_ip and nh_ip not in ("0.0.0.0", ip) else None  # nosec B104 - "no next hop", not a bind address
         return FibResult(interface=interface, next_hop=next_hop, source=result.findtext("src"))
@@ -305,6 +319,8 @@ class PanosClient:
         }
 
     def security_match(self, flow: Flow, from_zone: str | None, to_zone: str | None) -> PolicyMatch:
+        """`test security-policy-match`: the firewall itself says which rule would match. Some PAN-OS versions return
+        the rule name without its action; then the action is read from the rule's configuration."""
         root = self.op(["test", "security-policy-match"], self._match_fields(flow, from_zone, to_zone))
         rule, action = parse_policy_match(root)
         if rule and not action:
@@ -313,6 +329,8 @@ class PanosClient:
         return PolicyMatch(rule, action)
 
     def nat_match(self, flow: Flow, from_zone: str | None, to_zone: str | None) -> str | None:
+        """Name of the NAT rule that would match, or None. The test says which rule matches, not what it translates;
+        that is read from the rule's config (_nat_translation). App and user do not take part in NAT matching."""
         fields = self._match_fields(flow, from_zone, to_zone)
         fields.pop("application", None)
         fields.pop("source-user", None)
@@ -323,6 +341,8 @@ class PanosClient:
     def _lookup(self, local_xpaths: list[str], pushed_xpaths: list[str], dg_suffixes: list[str]) -> Any | None:
         """Find a config entry: firewall local config, then Panorama-pushed config on the firewall
         (running config), then the Panorama device-group hierarchy and shared."""
+        # `failures` collects sources that could not answer. A later source may still find the entry; only when none
+        # does is the lookup an error, because "could not ask" is not the same as "not configured" (D24).
         failures: list[str] = []
 
         def found(hit: Any) -> bool:
@@ -335,6 +355,8 @@ class PanosClient:
             hit = self.config_get(xp)
             if found(hit):
                 return _entry(hit)
+        # Panorama-pushed objects live under /config/panorama on the firewall. `show` reads the running config, `get` the
+        # candidate; the running one is tried first because it is what the firewall enforces.
         for xp in pushed_xpaths:
             for action in ("show", "get"):
                 hit = self.config_get(xp, action=action)
@@ -401,6 +423,8 @@ class PanosClient:
             return None
         return result.findtext(".//ip-netmask") or result.findtext(".//ip-range")
 
+    # The NAT-pool rules in D24: a pool or subnet is never reduced to "the first address"; address_single returns it
+    # as `raw` so the caller can say so and make the hop UNKNOWN.
     def interface_address(self, name: str) -> str | None:
         """An interface-address SNAT `ip`: the interface's own address, configured with its mask ("203.0.113.5/24")
         either literally or as an address object. It is one address (the host part), never a pool."""
@@ -567,6 +591,10 @@ class PanoramaClient:
 
 
 def make_client(device: Device, panorama: PanoramaClient | None) -> PanosClient:
+    """Build the client for a firewall. Through Panorama it shares Panorama's XmlApi (so one evidence list and one
+    cache) and adds `target=<serial>` to every request; HA redirection to the active peer happens here, once per run
+    (D10). Direct mode talks to the firewall's own address, with the device group lookups still available when the
+    device has a serial and Panorama is configured."""
     if device.via == "panorama":
         if panorama is None:
             raise DeviceError(f"{device.name}: via panorama but no panorama section in the inventory")
@@ -580,10 +608,14 @@ def make_client(device: Device, panorama: PanoramaClient | None) -> PanosClient:
 
 
 def parse_policy_match(root: Any) -> tuple[str | None, str | None]:
-    """Handle the three response shapes PAN-OS versions return for *-policy-match."""
+    """Handle the three response shapes PAN-OS versions return for *-policy-match.
+
+    Returns (rule, action); (None, None) only for a documented "no match" reply. Any shape not recognised raises
+    DeviceError: an unreadable answer must not look like "no rule matched", which would turn into a BLOCK."""
     entry = root.find("result/rules/entry")
     if entry is not None:
         name = entry.get("name") or (entry.text or "").strip()
+        # Some versions append "; index: N" to the rule name.
         name = re.sub(r";\s*index:\s*\d+\s*$", "", name).strip() or None
         action = entry.findtext("action")
         return name, action.strip() if action else None
@@ -632,6 +664,11 @@ def _single(client: PanosClient, rule: str, what: str, name: str) -> str:
 
 
 def _nat_translation(client: PanosClient, rule: str, egress_if: str | None, flow: Flow | None = None) -> NatResult:
+    """What the matched NAT rule does, from its configuration. `test nat-policy-match` only names the rule.
+
+    Never guesses: a rule that cannot be read, a pool, or an unresolved address object raises DeviceError (UNKNOWN hop).
+    The rule's source translation gives `new_src`; destination translation gives `new_dst` / `new_port`.
+    """
     res = NatResult(rule=rule)
     cfg = client.rule_config("nat", rule)
     if cfg is None:
@@ -693,6 +730,8 @@ def _bidirectional_reverse(client: PanosClient, rule: str, cfg: Any, flow: Flow,
 
 
 def _router_for(client: PanosClient, ingress: str | None) -> str:
+    """The virtual / logical router an interface belongs to, from the `fwd` column of `show interface all`
+    ("vr:default" or "lr:name"); the device's configured default when the interface says nothing."""
     if ingress:
         fwd = client.interfaces().get(ingress, {}).get("fwd", "")
         m = re.match(r"(?:vr|lr):(.+)", fwd)
@@ -702,6 +741,16 @@ def _router_for(client: PanosClient, ingress: str | None) -> str:
 
 
 def step(client: PanosClient, at: DeviceAt, flow: Flow) -> StepResult:
+    """Evaluate one firewall for one flow. Two modes:
+
+    - Inline (`at.gwlb_endpoint` set): a VM-Series behind an AWS Gateway Load Balancer. There is no routing; the
+      endpoint maps to a zone from the inventory and the policy is tested zone -> same zone. The result's `next` is
+      `at.resume`, which puts the walk back in AWS after the firewall.
+    - Routed: interface -> zone, FIB lookup, NAT match, (post-DNAT FIB lookup), security-policy match. The result's
+      Egress names the interface and next hop for the engine; `flow` in the result carries the NAT rewrite.
+
+    Every question is asked of the firewall itself (D2). A reply the driver cannot read raises DeviceError.
+    """
     dev = client.device
     v6 = ipv6_unknown(flow, "panos", dev.name, "firewall")  # interface/route/zone lookups here are IPv4-only
     if v6:
@@ -752,6 +801,10 @@ def step(client: PanosClient, at: DeviceAt, flow: Flow) -> StepResult:
                                ingress=ingress, egress=fib.interface)], flow, outcome=Outcome.INCOMPLETE,
                           reason=f"{dev.name}: no zone for {'ingress' if not from_zone else 'egress'} interface")
 
+    # Order of operations on a PAN-OS firewall: route lookup on the original destination, NAT policy match (using the
+    # zones before translation), then security policy using the ORIGINAL addresses but the POST-NAT egress zone.
+    # So a destination NAT needs a second FIB lookup on the translated address to find the real egress zone; a source
+    # NAT does not change the security match (the rule sees the pre-NAT source) and only rewrites the outgoing flow.
     # NAT is evaluated with pre-NAT zones; DNAT changes the egress zone used by security policy.
     nat_rule = client.nat_match(flow, from_zone, to_zone)
     nat = _nat_translation(client, nat_rule, fib.interface, flow) if nat_rule else None
@@ -788,6 +841,8 @@ def step(client: PanosClient, at: DeviceAt, flow: Flow) -> StepResult:
                           route_txt=route_txt, nat=nat.describe() if nat else None, details=details, dev=dev)
 
 
+# Turns a security match into the hop and result. No rule matched: PAN-OS's built-in defaults apply (intrazone allow,
+# interzone deny), reported as WARN and BLOCK respectively. A rule whose action was not read is UNKNOWN, not BLOCK.
 def _policy_result(hop: Any, match: PolicyMatch, flow: Flow, from_zone: str | None, to_zone: str | None,
                    ingress: str | None, egress_if: str | None, *, dev: Device, details: list[str],
                    next_pos: Any = None, egress: Egress | None = None, route_txt: str = "",
@@ -820,6 +875,7 @@ def _policy_result(hop: Any, match: PolicyMatch, flow: Flow, from_zone: str | No
 
 
 def discover_addresses(client: PanosClient) -> dict[str, str]:
+    """{ip: interface} for every interface with an address, for `inventory discover`."""
     out = {}
     for name, info in client.interfaces().items():
         ip = info["ip"].split("/")[0]

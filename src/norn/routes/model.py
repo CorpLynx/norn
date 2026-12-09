@@ -29,6 +29,8 @@ IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 @dataclass
 class NextHop:
+    """Where one route sends traffic. A platform fills in what it shows; `to` is set later by topology.resolve()."""
+
     ip: str = ""  # next-hop address, as shown by the platform
     interface: str = ""  # egress interface
     target: str = ""  # platform object id (igw-..., tgw-attach-..., eni-...)
@@ -39,6 +41,9 @@ class NextHop:
 
 @dataclass
 class Route:
+    """One route of one table. Several next hops on one Route are equal-cost (ECMP) paths; a table can also hold
+    several Routes with the same prefix (different protocols), which lookup.best_routes() ranks."""
+
     prefix: str  # normalized CIDR, e.g. 10.0.0.0/16 or 2001:db8::/32
     protocol: str  # normalized: connected, local, static, bgp, ospf, eigrp, isis, rip, propagated, ...
     next_hops: list[NextHop] = field(default_factory=list)
@@ -66,6 +71,9 @@ class Interface:
 
 @dataclass
 class Table:
+    """One routing domain. `id` is stable across captures ("aws:rtb:rtb-0abc", "dev:fw-dc1:vr:default"), which is what
+    diff.py and the page's deep links key on."""
+
     id: str
     device: str
     name: str
@@ -144,6 +152,9 @@ class Edge:
 
 @dataclass
 class Snapshot:
+    """Everything the page and the CLI read: the parsed captures after topology.resolve(). Round-trips through
+    to_dict()/from_dict(); the page embeds to_dict() as JSON and routing.js works on that same shape."""
+
     title: str = "Routes"
     generated: str = ""
     groups: list[Group] = field(default_factory=list)
@@ -175,6 +186,7 @@ class Snapshot:
         self.warnings.extend(other.warnings)
 
     def to_dict(self) -> dict[str, Any]:
+        """Plain JSON-able dict with default and empty values dropped (see _prune)."""
         return _prune(asdict(self))
 
     @classmethod
@@ -228,6 +240,7 @@ def network(text: str) -> IPNetwork | None:
 
 
 def address(text: str) -> IPAddress | None:
+    """An IP address, or None. An IPv6 zone (fe80::1%Gi1) is cut off."""
     try:
         return ipaddress.ip_address(text.strip().split("%")[0])
     except ValueError:
@@ -235,6 +248,7 @@ def address(text: str) -> IPAddress | None:
 
 
 def interface(text: str) -> IPInterface | None:
+    """An address with its prefix length (10.0.0.1/30), or None."""
     try:
         return ipaddress.ip_interface(text.strip())
     except ValueError:

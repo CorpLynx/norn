@@ -12,6 +12,9 @@ from norn.netutil import protocol_name
 
 
 class Status(str, Enum):
+    """The verdict of one hop. UNKNOWN is first class (D6): it means Norn could not evaluate the component, and it
+    is never treated as PASS. The engine turns any UNKNOWN hop on an otherwise good path into INCOMPLETE (D24)."""
+
     PASS = "PASS"  # component forwards / permits the flow
     BLOCK = "BLOCK"  # component drops / denies the flow
     WARN = "WARN"  # forwards, but something looks wrong (e.g. return path)
@@ -20,6 +23,9 @@ class Status(str, Enum):
 
 
 class Outcome(str, Enum):
+    """The verdict of a whole trace; the CLI exit code is derived from it (D8, output.exit_code). There is no
+    UNKNOWN outcome: "could not tell" at trace level is INCOMPLETE."""
+
     REACHABLE = "REACHABLE"
     BLOCKED = "BLOCKED"
     EXITED = "EXITED"  # left the networks norn knows about (internet, unmanaged next hop)
@@ -35,6 +41,8 @@ class SymmetryStatus(str, Enum):
 
 @dataclass
 class Flow:
+    """The packet being traced. Immutable by convention: NAT produces a new Flow through `with_changes`."""
+
     src: str
     dst: str
     protocol: str = "tcp"  # tcp | udp | icmp | <number>
@@ -89,6 +97,10 @@ class Evidence:
 
 @dataclass
 class Hop:
+    """One row of the path: one component (router, firewall rule check, security group, route table, link...) and what
+    it decided. This is the unit the table, JSON, text output and path map all show; field names are part of the JSON
+    contract (snake_case), so renaming one breaks users' `--query` expressions and saved traces."""
+
     domain: str  # cisco | panos | prisma | aws | engine
     node: str  # device name or AWS resource id
     component: str  # router, firewall, security-group, nacl, route-table, tgw-route-table, ...
@@ -132,6 +144,8 @@ class ReturnPath:
 
 @dataclass
 class TraceResult:
+    """The finished trace. `to_dict()` is the JSON contract (`-o json`, `--query`, the path map's only input)."""
+
     flow: Flow
     outcome: Outcome
     reason: str
@@ -142,6 +156,8 @@ class TraceResult:
     return_path: ReturnPath | None = None  # only with --return / "return": true
 
     def to_dict(self) -> dict[str, Any]:
+        """Plain dict for JSON: top-level keys are PascalCase, hop fields snake_case. Optional keys (`elapsed_ms`,
+        `link`, `reply`, `FinalFlow`, `Return`, `Cancelled`) are left out when unset so older output never changes."""
         def convert(value: Any) -> Any:
             if isinstance(value, Enum):
                 return value.value

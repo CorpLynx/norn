@@ -93,6 +93,7 @@ def current_actor() -> dict[str, str] | None:
 
 
 def _handler() -> RotatingFileHandler:
+    """The rotating file handler for the current NORN_AUDIT_LOG path (one per path; tests change the variable)."""
     path = os.path.expanduser(os.environ.get("NORN_AUDIT_LOG") or DEFAULT_PATH)
     if path not in _handlers:
         folder = os.path.dirname(path) or "."

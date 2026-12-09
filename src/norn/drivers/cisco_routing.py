@@ -98,6 +98,8 @@ class StaticRoute:
         return True if self.flag == "A" else False if self.flag in ("N", "X") else None
 
 
+# `show ip static route` lines look like "S  10.1.0.0/16 [1/0] via 10.0.0.2 [A]". The leading code, the [AD/metric]
+# and the trailing [flag] are all optional because images differ; see StaticRoute.flag.
 _STATIC_LINE = re.compile(
     r"^\s*(?:[A-Z]{1,5}\s+)?(?P<prefix>\d+\.\d+\.\d+\.\d+/\d+)\s+(?:\[(?P<ad>\d+)/\d+\]\s+)?via\s+(?P<via>\S+)"
     r"(?P<rest>.*)$", re.M)
@@ -114,6 +116,7 @@ def parse_static_routes(output: str) -> list[StaticRoute]:
 
 
 def covering(routes: list[StaticRoute], ip: str) -> list[StaticRoute]:
+    """Routes whose prefix contains `ip`, most specific first."""
     addr = ipaddress.ip_address(ip)
     hit = [r for r in routes if addr in ipaddress.ip_network(r.prefix, strict=False)]
     return sorted(hit, key=lambda r: -ipaddress.ip_network(r.prefix, strict=False).prefixlen)

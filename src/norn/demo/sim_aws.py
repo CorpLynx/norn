@@ -73,6 +73,10 @@ def _apply(items: list[dict[str, Any]], params: dict[str, Any], id_key: str | No
 
 
 class Backend:
+    """The `AwsEnv.backend_override` object: `call(account, region, op, params)` answers one botocore operation (by its
+    snake_case name) from the AWS model in lab.py. `AwsEnv` still applies the allowlist (`check_aws_operation`) before the call
+    reaches here and audits it after. Only `us-east-1` has data; other regions answer empty, and an unsimulated filter raises."""
+
     def __init__(self) -> None:
         self.m = AWS
 

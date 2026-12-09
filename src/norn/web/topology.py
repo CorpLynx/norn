@@ -93,6 +93,8 @@ def annotate_addresses(topology: dict[str, Any], inv: Inventory) -> dict[str, An
 
 # ==== hop -> node ============================================================================
 class Locator:
+    """Index of a topology's match keys (see the module docstring) so a hop or an address finds its node quickly."""
+
     def __init__(self, topology: dict[str, Any]):
         self.nodes = topology["nodes"]
         self.by_device: dict[str, str] = {}
@@ -133,6 +135,7 @@ class Locator:
         return best[1] if best else None
 
     def hop(self, h: dict[str, Any], flow: dict[str, Any]) -> str | None:
+        """The node id a hop belongs to, or None (engine link hops and anything the topology does not draw)."""
         domain, comp, node = h.get("domain"), h.get("component"), h.get("node", "")
         loc = h.get("location") or {}
         if domain in ("cisco", "panos"):
@@ -173,7 +176,14 @@ class Locator:
 
 
 def overlay(topology: dict[str, Any], trace: dict[str, Any]) -> dict[str, Any]:
-    """Where each hop sits on the topology, the node path, and per-node status."""
+    """Where each hop sits on the topology, the node path, and per-node status.
+
+    hop_nodes   hop index (as text) -> node id or None
+    step_index  hop index -> position in `path`: where the packet is drawn after that hop
+    path        node ids in order, consecutive repeats collapsed; the destination node is appended when the flow was delivered
+    status      node id -> worst hop status there (BLOCK > UNKNOWN > WARN > PASS > INFO)
+    dest        {"node", "reached"}; a destination is only "reached" for REACHABLE or EXITED
+    The UI draws this over the topology and steps through it; a return trace gets its own overlay the same way."""
     loc = Locator(topology)
     flow = trace.get("Flow") or {}
     final = trace.get("FinalFlow") or flow

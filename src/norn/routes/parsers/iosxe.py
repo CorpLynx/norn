@@ -103,6 +103,8 @@ def looks_like(text: str) -> bool:
 
 
 def parse(text: str, source: str = "", name_hint: str = "") -> Snapshot:
+    """One router capture -> a Snapshot with one device and one table per VRF. Host name: a `!! device:` marker, else
+    the prompt, else `hostname`/uptime text, else `name_hint` (the file name)."""
     sections, host = _split(text)
     host = host or _hostname(text) or name_hint or "router"
     dev_id = f"dev:{slug(host)}"
@@ -167,6 +169,9 @@ def parse(text: str, source: str = "", name_hint: str = "") -> Snapshot:
 
 
 def _split(text: str) -> tuple[list[_Section], str]:
+    """Cut a capture into (command, output lines) sections, and find the host name. A section starts at a `!! command:`
+    marker or at a prompt followed by show/sh; a bare prompt or any other command line ends it. Text before any command
+    line is kept as one section with no command, which _classify recognises by its content."""
     sections: list[_Section] = []
     host = ""
     current: _Section | None = None
@@ -263,6 +268,8 @@ def _classful_len(net: str) -> int:
     return 24
 
 
+# Next-hop text comes in several shapes: `10.0.0.1, 00:12:11, Gi2`, `10.0.0.1 (VRF-B), 00:12:11, Gi2` (a route leaked
+# from VRF-B), `10.0.0.1%VRF-B` (the same, IPv6 style) and a bare interface for a point-to-point link. Null0 is a discard.
 def _parse_via(text: str) -> tuple[NextHop, str]:
     """`10.0.0.1 (VRF-B), 00:12:11, GigabitEthernet2` -> next hop and age."""
     parts = [p.strip() for p in text.split(",") if p.strip()]
@@ -287,6 +294,12 @@ def _parse_via(text: str) -> tuple[NextHop, str]:
 
 
 def _parse_v4(lines: list[str], vrf: str, table, snap: Snapshot) -> None:  # type: ignore[no-untyped-def]
+    """`show ip route` text into the table(s) of `vrf` (a `Routing Table: NAME` line switches table).
+
+    Quirks handled below: IOS prints a classful parent line ("10.0.0.0/8 is variably subnetted") and the children
+    carry no mask when the parent said "is subnetted"; a route can wrap its details onto the next line (`pending`);
+    ECMP routes put the extra next hops on following `[ad/metric] via` lines (appended to `last`); and the code
+    column ("O IA", "B*") is the platform's own code, kept in Route.code while Route.protocol is normalised."""
     current_vrf = vrf
     subnet_len: tuple[str, int] | None = None  # (major net, mask) from "x/len is subnetted"
     last: Route | None = None
@@ -351,6 +364,7 @@ def _parse_v4(lines: list[str], vrf: str, table, snap: Snapshot) -> None:  # typ
         m = V4_ROUTE.match(line)
         if not m or not V4_CODE.match(m.group("code").strip()):
             continue
+        # Mask: written on the line, else the parent's mask for a fixed-length subnetted block, else classful.
         net = m.group("net")
         if m.group("len"):
             length = int(m.group("len")[1:])
@@ -377,6 +391,9 @@ def _same_major(net: str, major: str) -> bool:
 
 
 def _parse_v6(lines: list[str], vrf: str, table, snap: Snapshot) -> None:  # type: ignore[no-untyped-def]
+    """`show ipv6 route` text. A route line is the prefix; its `via` next hops follow on indented lines. The code legend
+    is skipped (`in_codes`) because its lines can look like routes. The collector does not ask for IPv6 on IOS-XE
+    (Norn's allowlist has no such command), so this reads hand-made or older captures."""
     current_vrf = vrf
     last: Route | None = None
     in_codes = False

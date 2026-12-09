@@ -105,6 +105,11 @@ def _epoch(text: str) -> float:
 
 
 class CentralApp:
+    """Everything behind the HTTP layer: Norn's `App`, the store, the job runner, the scheduler and (local mode)
+    sessions. `server.py` calls these methods after authentication and the role check; the methods here do the
+    per-item checks (ownership, sharing) and raise ApiError, LimitError or ParamError for the server to turn into a
+    status. Created once per process; `start` begins the threads and `close` stops them."""
+
     def __init__(self, cfg: CentralConfig, *, demo: bool, verifier: Any = None, run_scheduler: bool = True,
                  session_opts: dict | None = None):
         problems = check_schedule_kinds(cfg, set(kinds.REGISTRY))
@@ -115,6 +120,7 @@ class CentralApp:
         private_dir(data)
         for sub in SUBDIRS:
             private_dir(data / sub)
+        # In-process traces and the console use the same device-slot directory as the job subprocesses (N1).
         os.environ["NORN_DEVICE_LOCK_DIR"] = str(data / "locks")
         slots = ",".join(f"{k}={v}" for k, v in cfg.device_slots.items())
         os.environ["NORN_DEVICE_SLOTS"] = slots
@@ -145,6 +151,8 @@ class CentralApp:
                                 validate=kinds.validate, on_done=self.on_job_done, device_slots=slots)
         self.scheduler = Scheduler(cfg.schedules, self.runner, self.store, enabled=self._schedule_enabled,
                                    identity=SYSTEM)
+        # Run ownership: Norn's App keys runs by id only, so we record who started each running trace, and keep the last
+        # RECENT_RUNS so the owner can still poll a trace that has just finished.
         self._runs_lock = threading.Lock()
         self._run_owner: dict[str, str] = {}
         self._recent_owner: OrderedDict[str, str] = OrderedDict()
@@ -266,6 +274,7 @@ class CentralApp:
     # ---- traces and the console ----------------------------------------------------------------
     def _on_trace(self, entry: dict[str, Any]) -> None:
         """Called by Norn's App in the request thread, where the actor is set: store the entry for its owner."""
+        # The actor is set by server.py around the whole request, so it names the person who started the trace.
         who = audit.current_actor() or {}
         owner = Owner(who.get("actor_id", "?"), who.get("actor", "?"))
         while self.store.get_trace(entry["id"]) is not None:  # App's ids restart with the process
@@ -373,6 +382,8 @@ class CentralApp:
         from norn.routes.build import build_snapshot
         from norn.routes.render import render
 
+        # The job wrote its captures under its own job directory; move them to the snapshot directory, build the page
+        # from them in-process, and register the snapshot. Raising here turns the job into "failed" (see JobRunner._end).
         src = Path(ctx.job_dir) / "captures"
         if src.is_symlink() or not src.is_dir():
             raise ValueError("the job left no captures")
@@ -404,6 +415,7 @@ class CentralApp:
         topo = job.result
         if not isinstance(topo, dict) or "nodes" not in topo:
             raise ValueError("the job's result is not a topology")
+        # Write to a temp name at 0600 and rename, so a reader never sees a half-written map and the mode is never wider.
         path = self.cfg.data_dir / "topology" / "aws-map.json"
         tmp = path.with_name(f".{path.name}.tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)

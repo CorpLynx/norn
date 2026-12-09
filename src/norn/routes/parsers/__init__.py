@@ -32,6 +32,7 @@ def detect(path: Path, text: str) -> str:
 
 
 def capture_files(paths: Iterable[Path]) -> list[Path]:
+    """Files to read: files as given, plus every file under a directory that is not hidden or an obvious non-capture."""
     out: list[Path] = []
     for p in paths:
         if p.is_dir():
@@ -50,6 +51,10 @@ def capture_files(paths: Iterable[Path]) -> list[Path]:
 
 
 def load(paths: Iterable[Path]) -> Snapshot:
+    """Every capture under `paths` into one Snapshot. A file that cannot be read or parsed becomes a warning, never an
+    error, so one bad file does not hide the rest. AWS files are collected first and built together at the end (a VPC
+    route in one account points at a transit gateway only another account's file describes); then interfaces are
+    derived and collection times stamped. Run topology.resolve() on the result (build.build_snapshot does both)."""
     snap = Snapshot()
     regions: list[aws.RegionData] = []
     times: dict[str, str] = {}  # capture file -> when it was collected, as the file says

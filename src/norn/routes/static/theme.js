@@ -6,6 +6,7 @@
   // Norn's design guide (docs/design-guide.md): neutral chrome, blue for what you can act on and for neutral
   // information (a route walk, a lookup), and the status colours reserved for verdicts, which this page never shows.
   // Device boxes keep pale platform tints only. The canvas is paper: light in both themes (apply() returns LIGHT).
+  // The palette. Blue is for what you can act on and for neutral information; status colours are not used here.
   var LIGHT = {
     canvas: "#e9ecea", paper: "#eef1ef", surface: "#fbfcfb", sunken: "#eff2f0", line: "#d3d9d5", lineSoft: "#e3e8e5",
     ink: "#161a19", muted: "#56605c", faint: "#7d8783",
@@ -18,6 +19,7 @@
     proto: "#56605c", protoSoft: "#eff2f0",
     shadow: "0 1px 2px rgba(22, 26, 25, 0.08), 0 6px 20px rgba(22, 26, 25, 0.10)",
   };
+  // Both themes. The dark one keeps LIGHT's paper values on purpose: the graph canvas is light in both.
   var PALETTES = {
     light: LIGHT,
     dark: {
@@ -38,6 +40,7 @@
   // The choice lasts for this page view only: Norn pages use no storage APIs (design guide).
   var chosen = "auto";
 
+  // The operating system's choice, read from prefers-color-scheme.
   function systemTheme() {
     return root.matchMedia && root.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
   }
@@ -50,6 +53,7 @@
   function nextMode(mode) {
     return MODES[(MODES.indexOf(mode) + 1) % MODES.length];
   }
+  // "auto" becomes the system theme; light and dark pass through.
   function resolve(mode) {
     return mode === "auto" ? systemTheme() : mode;
   }

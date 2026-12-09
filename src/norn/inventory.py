@@ -35,6 +35,7 @@ DEFAULT_ENV = {
 
 
 def default_inventory_path() -> Path:
+    """$NORN_INVENTORY, else ./inventory.yaml, else ~/.norn/inventory.yaml (--inventory overrides all of them)."""
     env = os.environ.get("NORN_INVENTORY")
     if env:
         return Path(env).expanduser()
@@ -189,6 +190,9 @@ class PrismaConfig:
 
 @dataclass
 class Inventory:
+    """The parsed inventory plus the lookups the engine needs: which device owns an address, which network an address
+    is in, which link leaves an interface. It is read-only after load, except `merge_discovered` (the address cache)."""
+
     path: Path
     devices: dict[str, Device]
     networks: list[Network]
@@ -259,6 +263,9 @@ class Inventory:
         return None
 
     def link_from_device(self, device: str, interface: str | None, next_hop: str | None) -> tuple[Link, LinkEnd] | None:
+        """The declared link on this device's interface (names compared after normalising, so Gi1 == GigabitEthernet1)
+        or reached via this next hop, as (link, far end). The engine goes through `TopologyView`, which adds learned
+        links on top of these declared ones."""
         dev = self.devices.get(device)
         platform = dev.platform if dev else None
         want = normalise_interface(interface, platform).lower() if interface else None
@@ -511,6 +518,10 @@ def _check_external_id(a: dict[str, Any], base_account: Any, where: str) -> None
 
 
 def load_inventory(path: Path | str | None = None) -> Inventory:
+    """Parse and validate the YAML inventory, then attach the discovery cache. Every problem is an InventoryError
+    naming the entry (`devices[2]`, `links[0].a`), because an inventory that loads wrongly would send a trace the
+    wrong way. Credentials are never read here: the file names environment variables (`*_env`), D4. Insecure TLS or
+    SSH settings inherited from `defaults:` or `panorama:` are refused unless an explicit NORN_ALLOW_INSECURE_* is set."""
     path = Path(path).expanduser() if path else default_inventory_path()
     if not path.exists():
         raise InventoryError(
@@ -677,6 +688,7 @@ def load_inventory(path: Path | str | None = None) -> Inventory:
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 3600:
         raise InventoryError("trace_timeout must be a number of seconds between 1 and 3600")
 
+    # The discovery cache (`norn inventory discover`) is optional and untrusted: bad entries are dropped with a warning.
     inv = Inventory(path=path, devices=devices, networks=networks, aws_accounts=accounts, links=links, prisma=prisma,
                     panorama=panorama, trace_timeout=float(timeout), topology=parse_topology(raw.get("topology")))
     cache = inv.cache_file()

@@ -7,6 +7,8 @@
   var NARROW = 900;
 
   var $ = function (id) { return document.getElementById(id); };
+  // Make a DOM element. Text always goes in through textContent or text nodes, never as HTML; this is what keeps
+  // device-supplied names from running as markup.
   function h(tag, attrs, children) {
     var el = document.createElement(tag);
     if (attrs) {
@@ -26,8 +28,11 @@
     return el;
   }
 
+  // The snapshot is embedded in the page as JSON (render.py); everything below reads it through RVRouting's model.
   var snap = JSON.parse($("snapshot").textContent);
   var model = R.prepare(snap);
+  // All page state: the search, the selection and the current route walk. It is mirrored into the URL hash
+  // (saveHash/loadHash).
   var state = { query: "", q: { kind: "empty" }, selected: "", trace: null, traceIp: "", traceFrom: "",
                 mode: T.savedMode(), open: {} };
   var palette = T.apply(T.resolve(state.mode));
@@ -51,6 +56,7 @@
     onSelect: function (id) { select(id, { from: "graph" }); },
   });
 
+  // The platform (aws, panos, iosxe) of a table or device id.
   function platformOf(id) {
     var t = model.tables[id], d = model.devices[id];
     if (t) d = model.devices[t.device];
@@ -68,6 +74,7 @@
   function known(id) {
     return !!(id && (model.tables[id] || model.gateways[id] || model.devices[id] || model.groups[id] || model.hosts[id]));
   }
+  // The small badge before a name in a list: platform, host kind or gateway.
   function chip(id) {
     var x = model.hosts[id];
     if (x) return h("span", { class: "chip chip-host", text: HOST_CHIP[x.kind] || "ENI", title: R.HOST_KINDS[x.kind] || x.kind });
@@ -77,9 +84,11 @@
     return h("span", { class: "chip chip-" + p, text: PLATFORM_LABEL[p] || "?", title: p });
   }
   function nameOf(id) { return R.nameOf(model, id); }
+  // ISO time -> "YYYY-MM-DD HH:MM:SS UTC" text for display.
   function when(iso) {
     return iso ? String(iso).replace("T", " ").replace(/\.\d+/, "").replace(/\+00:00$|Z$/, " UTC") : "";
   }
+  // A short second line for a list row: the device a table is on, a gateway's kind, a host's address.
   function where(id) {
     var t = model.tables[id];
     if (t) {
@@ -95,6 +104,7 @@
   }
 
   // ---- side panel ------------------------------------------------------------------------------
+  // One clickable list row; clicking selects it and reveals it in the graph.
   function rowFor(id, detail, sub) {
     var r = h("button", { type: "button", class: "row" + (detail ? " row-2" : "") + (id === state.selected ? " is-selected" : ""),
                           role: "listitem", "data-id": id, onclick: function () { select(id, { from: "list" }); } });
@@ -110,6 +120,7 @@
     return r;
   }
 
+  // A collapsible group in the table list (account and region, then device).
   function tree(id, label, kids, sub) {
     var closed = state.open[id] === false;
     var g = h("div", { class: "tree-group" + (closed ? " is-closed" : "") });
@@ -126,6 +137,7 @@
 
   function routeCount(t) { return t.routes.length + ""; }
 
+  // The default left panel: groups, devices and their tables.
   function renderTree(body) {
     var devicesByGroup = {};
     Object.keys(model.devices).forEach(function (id) {
@@ -162,11 +174,14 @@
   }
   function byName(a, b) { return a.name.localeCompare(b.name); }
 
+  // One route as a single line of text: prefix, protocol and next hops with where they lead.
   function routeLine(r) {
     var hop = r.next_hops.map(function (x) { return R.describeHop(x) + (x.to ? " → " + nameOf(x.to) : ""); }).join(" | ");
     return r.prefix + "  " + r.protocol + "  " + hop;
   }
 
+  // Left panel for an IP in the search box: every table's answer, most specific first, tables with only a default
+  // route apart. Matched tables are highlighted in the graph.
   function renderLookup(body, head) {
     var ip = state.q.ip;
     var res = R.lookupAll(model, ip);
@@ -191,6 +206,7 @@
     graph.setMatches(specific.map(function (x) { return x.table; }), dflt.map(function (x) { return x.table; }));
   }
 
+  // Left panel for a prefix: routes equal to it, inside it and covering it.
   function renderPrefix(body, head) {
     var res = R.prefixSearch(model, state.q.prefix);
     head.appendChild(h("span", null, ["Prefix ", h("strong", { class: "mono", text: state.q.text }), ": " + res.total + " routes"]));
@@ -206,6 +222,7 @@
     graph.setMatches(Object.keys(strong), Object.keys(weak));
   }
 
+  // Left panel for free text: matching objects and routes.
   function renderText(body, head) {
     var res = R.textSearch(model, state.q.terms);
     head.appendChild(h("span", null, [res.nodeTotal + " objects, " + res.routeTotal + " routes match"]));
@@ -221,6 +238,7 @@
     graph.setMatches(Object.keys(hit), []);
   }
 
+  // Pick the left panel by what the search box holds.
   function renderSide() {
     var head = $("side-head"), body = $("side-body");
     head.textContent = "";
@@ -240,6 +258,7 @@
     else renderText(body, head);
   }
 
+  // The list of capture files and the collection warnings under the left panel.
   function renderFoot() {
     var foot = $("side-foot");
     foot.textContent = "";
@@ -308,6 +327,8 @@
     return h("span", { class: "proto proto-" + r.protocol, text: r.protocol, title: r.code || r.protocol });
   }
 
+  // The routes table of the detail panel, with the filter. `best` are the routes that win the current lookup, marked
+  // in the table; inactive routes are shown dimmed.
   function routeTable(routes, best, filter, limit) {
     var f = (filter || "").toLowerCase().trim();
     var rows = f ? routes.filter(function (r) { return routeLine(r).toLowerCase().indexOf(f) >= 0 || (r.code || "").toLowerCase().indexOf(f) >= 0; }) : routes;
@@ -342,6 +363,8 @@
     return { el: table, shown: Math.min(rows.length, limit), total: rows.length };
   }
 
+  // The walk form and its result in the detail panel. A walk is a route reading, not a verdict, so it always ends
+  // with the real trace command.
   function traceBlock(tid) {
     var wrap = h("div");
     var input = h("input", { type: "text", placeholder: "Destination IP", spellcheck: "false", "aria-label": "Destination IP to walk to",
@@ -387,6 +410,7 @@
     return wrap;
   }
 
+  // Right panel for the selected table, gateway, device, host or account/region.
   function renderDetail() {
     var panel = $("detail");
     var id = state.selected;
@@ -528,6 +552,7 @@
     measure();
   }
 
+  // Tell the graph how much room the detail panel takes, so framing leaves it clear.
   function measure() {
     var panel = $("detail");
     var beside = window.innerWidth > 700;
@@ -535,6 +560,7 @@
   }
 
   // ---- actions -----------------------------------------------------------------------------------
+  // Select a node: highlight it in the graph, open its details, keep the walk only while it is still relevant.
   function select(id, opts) {
     opts = opts || {};
     if (!opts.keepTrace && state.trace && id !== state.traceFrom && graphNode(id) !== state.traceFrom) clearTrace(true);
@@ -554,6 +580,8 @@
     return window.CSS && CSS.escape ? CSS.escape(s) : s.replace(/["\\]/g, "\\$&");
   }
 
+  // Run a route walk with routing.js and draw it. The walk uses the same code the parity test checks against
+  // lookup.py.
   function runTrace(ip, from) {
     state.trace = R.trace(model, ip, from);
     state.traceIp = ip;
@@ -576,6 +604,7 @@
   }
 
   var searchTimer = 0;
+  // Update the search; typing waits 120 ms, Enter and the URL hash act at once.
   function setQuery(value, now) {
     state.query = value;
     clearTimeout(searchTimer);
@@ -616,6 +645,7 @@
     }, 150);
   }
 
+  // Restore the page from the URL hash at start (search, selection, walk).
   function loadHash() {
     var p = new URLSearchParams(location.hash.replace(/^#/, ""));
     var q = p.get("q") || "";
@@ -635,6 +665,7 @@
   }
 
   // ---- legend ----------------------------------------------------------------------------------------
+  // The key under the graph; shows only the platforms present.
   function renderLegend() {
     var lg = $("legend");
     var swatch = function (color, soft, label) {

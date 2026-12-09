@@ -67,6 +67,8 @@ resource "aws_eks_pod_identity_association" "norn_central" {
 # NornReadOnly in this account (optional)
 ################################################################################
 
+# Uses the same module as any other account (README, "NornReadOnly in other accounts"). Session tags stay off to match
+# the association above.
 module "local_spoke_role" {
   count  = var.create_local_spoke_role ? 1 : 0
   source = "./modules/norn-readonly-role"

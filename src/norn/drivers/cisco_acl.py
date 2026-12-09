@@ -15,11 +15,17 @@ from norn.errors import DeviceError
 from norn.models import Flow
 from norn.netutil import cisco_port, protocol_number, wildcard_match
 
+# One ACE line of `show ip access-lists`: "   10 permit tcp any host 10.0.0.1 eq 22 (5 matches)". Captures the
+# sequence number and the text without the trailing hit counter. It is the second, independent reading of the output:
+# an ACE that this regex sees but the ntc template did not parse is reported as "could not parse", not skipped.
 _ACE_LINE = re.compile(r"^\s+(\d+)\s+(?:permit|deny)\b.*?(?=\s*\(\d+ match(?:es)?\)|\s*$)", re.M)
 
 
 @dataclass
 class AclResult:
+    """The verdict for one ACL. `uncertain` lists entries above the match that could not be evaluated;
+    callers turn a deny with uncertain entries into UNKNOWN, and a permit with them into WARN."""
+
     name: str
     action: str  # permit | deny
     line: str  # matching sequence number or "implicit deny"
@@ -32,6 +38,8 @@ class AclResult:
 
 
 def _addr_match(ip: str, any_: str, host: str, net: str, wc: str, group: str) -> bool | None:
+    """True / False / None (cannot tell). The matchers below share this three-valued convention: None never
+    means "no match"."""
     if any_:
         return True
     if host:
@@ -84,6 +92,8 @@ def _proto_match(flow_proto: int, ace_proto: str, service_group: str) -> bool | 
 
 
 def _entry_match(rec: dict[str, Any], flow: Flow) -> bool | None:
+    """Does one ACE match the flow? Every criterion gives True, False or None. One False means the ACE cannot match;
+    otherwise one None means it might (uncertain); only all True is a certain match."""
     proto = protocol_number(flow.protocol)
     if rec.get("STATE") == "inactive":
         return False
@@ -129,6 +139,12 @@ def _entry_match(rec: dict[str, Any], flow: Flow) -> bool | None:
 
 
 def evaluate_acl(name: str, output: str, flow: Flow) -> AclResult:
+    """First-match evaluation of `show ip access-lists <name>` output against a flow, in sequence-number order.
+
+    An ACE that does not match for certain is added to `uncertain` and evaluation continues, so a later permit or
+    deny is reported together with what might have caught the flow first. Falling off the end is the implicit deny.
+    A parse failure raises DeviceError (via ntc_parse) rather than returning "no entries".
+    """
     if ":" in flow.src or ":" in flow.dst:  # wildcard masks and host matches here are IPv4 only; never guess
         raise DeviceError(f"ACL {name}: IPv6 is not evaluated")
     records = [r for r in ntc_parse("show ip access-lists", output) if r.get("LINE_NUM")]
@@ -137,6 +153,7 @@ def evaluate_acl(name: str, output: str, flow: Flow) -> AclResult:
         # IOS permits all traffic when an interface references an ACL that doesn't exist.
         return AclResult(name=name, action="permit", line="ACL not defined (IOS permits all)", exists=False)
 
+    # Sequence numbers the regex saw but the template did not: uncertain entries, never silently dropped.
     parsed_seqs = {r["LINE_NUM"] for r in records}
     unparsed = [seq for seq in raw_lines if seq not in parsed_seqs]
     uncertain: list[str] = []

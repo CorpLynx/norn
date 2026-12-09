@@ -76,6 +76,8 @@ if (typeof document !== "undefined") {
   const post = (path, body) => api(path, { method: "POST", body: body ?? {} });
   /* Local sign-in: a 401 means the session ended (or never began), so go to the sign-in page and come back here. */
   function toLogin() { location.assign(`/login?next=${encodeURIComponent(location.pathname + location.search)}`); }
+  /* One place that turns an API error into what the user sees. A 401 in local mode (or before /api/me answers) means
+     the session ended; with a dev user it is only a toast, since there is no sign-in page in dev mode. */
   function fail(e) {
     if (e.status === 401 && (me ? me.auth === "local" : true) && !devUser) { toLogin(); return; }
     if (e.status === 401) toast("Your session has ended. Sign in again.", true);
@@ -95,6 +97,7 @@ if (typeof document !== "undefined") {
     const nav = (me.nav || []).map((n) => `<a href="${esc(withAs(n.href))}"${n.href.replace(/\/$/, "") === cur ? ' class="cur"' : ""}>${esc(n.label)}</a>`).join("");
     const picker = me.demo && me.dev_users ? `<select id="devpick" aria-label="Dev user">${me.dev_users.map((u) => `<option value="${esc(u.name)}"${u.name === devUser ? " selected" : ""}>${esc(u.name)} (${esc(u.role)})</option>`).join("")}</select>` : "";
     setHtml(top, `<span class="brand">Norn Central</span><nav>${nav}</nav>${picker}<span class="who">${esc(me.name)} &middot; ${esc(me.role)}</span>${me.sign_out ? `<a href="${esc(me.sign_out)}">Sign out</a>` : ""}`);
+    /* Dev only: switching user reloads, because the dev user is read from the URL hash at load. */
     const pick = $("#devpick");
     if (pick) pick.addEventListener("change", () => { location.hash = `as=${encodeURIComponent(pick.value)}`; location.reload(); });
   }
@@ -288,6 +291,7 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
       const t = ev.target;
       if (t.dataset.run) { await post(`/api/admin/schedules/${encodeURIComponent(t.dataset.run)}/run`); toast("Started. See Jobs."); loadSched(); }
       if (t.dataset.revoke) { await post("/api/admin/sessions/revoke", { user: t.dataset.revoke }); toast("Signed out everywhere."); loadSess(); }
+      /* Health checks are ordinary jobs; poll the job until it ends (up to 600 s), then show its result in place. */
       if (t.dataset.health) {
         const [kind, conn] = t.dataset.health.split(":");
         const r = await post("/api/jobs", { kind, params: conn ? { test_connections: true } : {} });
@@ -302,12 +306,15 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
     $("#af").addEventListener("submit", (ev) => { ev.preventDefault(); loadAudit(); });
     guard(async () => setHtml($("#cfg"), resultHtml(await api("/api/admin/config"))))();
     loadSched(); loadAudit();
+    /* The Sessions card exists only where Norn Central itself holds sessions (local mode). */
     if (me.auth === "local") loadSess(); else $("#sess").closest(".card").hidden = true;
   }
 
   const pages = { jobs: pageJobs, tools: pageTools, routes: pageRoutes, admin: pageAdmin };
   document.addEventListener("DOMContentLoaded", async () => {
     const main = $("#main");
+    /* Take the dev user from the hash, but drop it unless the server says this is a demo: outside dev mode the
+       X-Norn-Dev-User header is ignored anyway, and it must not be sent where it means nothing. */
     devUser = hashInfo.as;
     try {
       me = await api("/api/me");

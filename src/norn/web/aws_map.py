@@ -193,6 +193,10 @@ class _Sub:
 
 
 class _Build:
+    """Turns the raw per-region reads into nodes and links, one `read_*` step at a time (VPCs, routes, hosts, gateways, NLBs,
+    Transit Gateways, then inventory devices placed onto their ENIs). It decides what exists; `build_map` below caps the
+    crowded subnets and lays everything out. Strings from AWS are cleaned with `_s` as they come in."""
+
     def __init__(self, inv: Inventory, regions: list[Region]):
         self.inv = inv
         self.regions = regions
@@ -652,6 +656,8 @@ def _grid(n: int, cols: int) -> tuple[int, int, int]:
 
 
 def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
+    """Regions read -> topology dict (groups, nodes, links, size, notes, counts). No AWS call is made here, so tests can
+    feed it hand-made `Region` objects."""
     b = _Build(inv, regions)
     b.run()
 

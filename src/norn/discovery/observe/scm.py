@@ -5,7 +5,7 @@ Chain (V23, unverified; field names from pan-scm-sdk): a service connection or r
 address is `peer_address.ip`. A gateway with a dynamic or FQDN peer has no IP and gives no join key.
 
 IKE gateways carry the pre-shared key (`authentication.pre_shared_key`), so `keep_scm_fields` must run on the
-answer before anything else sees it, like the AWS keep-list.
+answer before anything else sees it, like the AWS keep-list (drivers/prisma.py applies it).
 """
 
 from __future__ import annotations

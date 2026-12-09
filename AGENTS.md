@@ -176,8 +176,8 @@ rule 7 is replaced there by these:
 - It is not yet known whether Prisma Access is managed by **Panorama** (device groups such as
   `Mobile_User_Device_Group`) or by **Strata Cloud Manager**. The code assumes SCM. This is roadmap
   item R2.
-- Test suite: `.venv/bin/pytest -q` (~734 tests: guards, hardening, audit/console scope, never-guess and robustness cases,
-  ACL and netutil units, and all 17 demo presets). It uses the demo lab's simulators as the harness.
+- Test suite: `.venv/bin/pytest -q` (~1750 tests, about 100 s; see docs/dev/testing.md: guards, hardening, audit/console scope, never-guess and robustness cases,
+  ACL and netutil units, and all 19 demo presets). It uses the demo lab's simulators as the harness.
 
 ## Code map
 
@@ -198,7 +198,7 @@ src/norn/
     sim_scm.py      Strata Cloud Manager GET simulator
     sim_aws.py      EC2 Describe/Search simulator with per-account visibility and filters
   web/
-    server.py       stdlib HTTP server: /api/bootstrap, /api/trace, /api/trace/cancel, /api/traces[/id], /api/console
+    server.py       stdlib HTTP server: /api/bootstrap, /api/trace, /api/trace/progress, /api/trace/cancel, /api/traces[/id], /api/console
     topology.py     hop -> topology node mapping (Locator, overlay) and auto topology from an inventory
     static/app.html the single-page UI (no external assets)
   limits.py         device slots across threads and processes (Norn Central, N1); inactive unless NORN_DEVICE_LOCK_DIR

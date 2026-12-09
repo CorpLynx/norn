@@ -10,6 +10,9 @@ from norn.errors import InventoryError
 
 @dataclass(frozen=True)
 class CrawlLimits:
+    """Bounds on a crawl: overall timeout, devices, parallel sessions, pause and per-device command/time budget,
+    row cap per parsed table, AWS parallelism and the per-device re-crawl cooldown (seconds)."""
+
     timeout: float = 600.0
     max_devices: int = 200
     device_sessions: int = 4
@@ -23,6 +26,9 @@ class CrawlLimits:
 
 @dataclass(frozen=True)
 class TopologyPolicy:
+    """`use_learned`: whether traces may use learned links. `ttl_fresh`/`ttl_max` (seconds): how long after its last
+    confirmation a learned link counts as fresh, and how long before it is expired and unusable."""
+
     use_learned: bool = True
     ttl_fresh: float = 3600.0
     ttl_max: float = 86400.0

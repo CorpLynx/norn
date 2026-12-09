@@ -11,6 +11,8 @@ from .topology import resolve
 
 
 def build_snapshot(paths: list[Path], title: str = "") -> Snapshot:
+    """parsers.load() (every capture file into one snapshot), then topology.resolve() (next hops joined across
+    sources). The result is what lookup, diff, report and render all read."""
     snap = load(paths)
     snap.title = title or _default_title(paths)
     return resolve(snap)
@@ -36,6 +38,8 @@ def find_start(snap: Snapshot, text: str) -> tuple[str, list[str]]:
 
 
 def find_table(snap: Snapshot, text: str) -> str:
+    """A table id, or a unique substring of an id, a "device/table" name or a table name. Raises ValueError when it
+    matches none or several, listing the first ten, so `--from` never silently picks one."""
     ids = [t.id for t in snap.tables]
     if text in ids:
         return text

@@ -21,6 +21,7 @@ CHANGES = ("not-collected", "newly-collected", "table-added", "table-removed", "
 
 
 def _place(src: dict[str, str]) -> str:
+    """The unit a collector reads: an AWS account and region, or one device. Sides are compared place by place."""
     if src.get("platform") == "aws" and src.get("account"):
         return f"aws {src['account']} {src.get('region', '')}"
     return f"{src.get('platform', '')} {src.get('device', '')}"
@@ -32,6 +33,7 @@ def _places(snap: Snapshot) -> dict[str, str]:
 
 
 def _table_places(snap: Snapshot) -> dict[str, str]:
+    """Table id -> the place whose capture it came from (via its device's source file, else its AWS account/region)."""
     by_file = {s.get("file", ""): _place(s) for s in snap.sources}
     devices = {d.id: d for d in snap.devices}
     out = {}
@@ -105,6 +107,15 @@ def _when(text: str) -> datetime | None:
 
 
 def diff(before: Snapshot, after: Snapshot, before_path: Path | str = "", after_path: Path | str = "") -> dict[str, Any]:
+    """Compare two snapshots. Rows carry one of CHANGES:
+
+    * not-collected / newly-collected: a place only one side has (one row, not a row per table); also a table the
+      other side's collector warned it could not read;
+    * table-added / table-removed: a table in a place both collected;
+    * association: a subnet, edge gateway or attachment added, removed or moved to another table;
+    * added / removed / changed: one prefix in a table both have (compared by route_text, so age never counts).
+
+    Anything outside the places both sides collected is never reported as a change."""
     rows: list[dict[str, str]] = []
     places_b, places_a = _places(before), _places(after)
     for place in sorted(places_b.keys() - places_a.keys()):
@@ -125,6 +136,8 @@ def diff(before: Snapshot, after: Snapshot, before_path: Path | str = "", after_
     per_table: dict[str, list[dict[str, str]]] = {}
     unread: set[str] = set()  # tables one side has and the other side's collector said it could not read
 
+    # A table missing on one side is a real removal/addition only if its place was collected on both sides and the
+    # other side's collector did not warn about it; otherwise it was just not read.
     for tid in tb.keys() - ta.keys():
         t = tb[tid]
         if pb[tid] not in both:

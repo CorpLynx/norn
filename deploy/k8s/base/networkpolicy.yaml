@@ -6,6 +6,7 @@ spec:
   podSelector:
     matchLabels: {app: norn-central}
   policyTypes: [Ingress, Egress]
+  # Default deny both ways, then only what is listed. Ingress: the sidecar's port, from the ingress controller.
   ingress:
     - from:
         - namespaceSelector:

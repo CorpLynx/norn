@@ -21,6 +21,8 @@ from norn.steps import DeviceAt, Egress, StepResult, ipv6_unknown
 
 
 # ---- parsers for specific-lookup commands (no ntc template exists) ---------------
+# ntc-templates only covers the whole CEF table, so a single-destination lookup is read with regexes. Anything these
+# do not recognise yields an empty CefResult, which CiscoClient.cef() turns into a DeviceError (never "no route").
 @dataclass
 class CefEntry:
     kind: str  # nexthop | attached | receive | drop
@@ -42,6 +44,8 @@ _DROP_RE = re.compile(r"^\s+(drop|discard|no route|unresolved|null0)\b", re.M | 
 
 
 def parse_cef(output: str) -> CefResult:
+    """`show ip cef [vrf V] <ip>` -> the matched prefix and its entries: one per ECMP next hop, or a single
+    attached / receive / drop entry. A next hop out of Null0 is reclassified as drop."""
     m = _PREFIX_RE.search(output)
     result = CefResult(prefix=m.group(1) if m else None)
     for nh, intf in _NH_RE.findall(output):
@@ -74,6 +78,10 @@ EVIDENCE_CHARS = 4000
 
 
 class CiscoClient:
+    """One SSH session to one IOS-XE router, read-only (D3). Every command goes through `show()`, which checks the
+    allowlist in readonly.py, audits, caches per command and records Evidence. The session is opened lazily on the
+    first command and closed by close()."""
+
     # device name -> monotonic time of the last auth failure. Shared by all clients (trace and console)
     # so a wrong shared password cannot lock the account on every retry.
     _auth_failed: dict[str, float] = {}
@@ -177,6 +185,9 @@ class CiscoClient:
                 audit.log("ssh", self.device.name, command, "error")
                 raise
             audit.log("ssh", self.device.name, command, "ok")
+            # IOS reports errors as a line starting with "% ". "% Network not in table" is a normal BGP answer
+            # (cisco_routing parses it), so it is excluded. `--More--` means paging was not disabled: the output is
+            # cut short, and truncated output must never be parsed as a complete answer.
             if re.search(r"^% (?!Network not in table)|--More--", out, re.M):  # any IOS error line
                 err = re.search(r"^% .*", out, re.M)  # the error line itself, not the caret line above it
                 raise DeviceError(f"{self.device.name}: '{command}' rejected: "
@@ -354,6 +365,13 @@ def unevaluated_features(client: CiscoClient, ingress: str | None, egress: str |
 
 # ---- hop evaluation ---------------------------------------------------------------
 def step(client: CiscoClient, at: DeviceAt, flow: Flow) -> StepResult:
+    """Evaluate one router for one flow: ingress interface, inbound ACL, policy routing, CEF lookup, outbound ACL,
+    unevaluated features (NAT, zone firewall, ip inspect), then ARP if the destination is attached.
+
+    Returns one hop and, when the router forwards the flow, an Egress (interface, next hop, VRF) for the engine to
+    resolve; the driver never picks the next device. A router never rewrites the flow here (NAT is not evaluated, it
+    makes the hop UNKNOWN). Anything the router could not answer raises DeviceError and the engine records an UNKNOWN hop.
+    """
     dev = client.device
     v6 = ipv6_unknown(flow, "cisco", dev.name, "router")  # before any command: the IPv4 allowlist/logic cannot answer
     if v6:
@@ -411,6 +429,8 @@ def step(client: CiscoClient, at: DeviceAt, flow: Flow) -> StepResult:
                        "table; the route-map is not evaluated")
         warnings.append(f"{dev.name}: policy routing on {ingress} (route-map {pbr}) not evaluated")
     deny = (Status.UNKNOWN, Outcome.INCOMPLETE) if pbr else (Status.BLOCK, Outcome.BLOCKED)  # PBR may rescue it
+    # Every "the routing table says drop" result below uses `deny`: with policy routing on the ingress interface the
+    # route-map could still forward the flow, so a BLOCK would be a guess.
 
     # 4. forwarding lookup
     cef = client.cef(flow.dst, vrf)

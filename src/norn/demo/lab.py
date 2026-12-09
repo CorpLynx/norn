@@ -546,6 +546,9 @@ links:
 """
 
 # ==== preset scenarios ======================================================================
+# Each preset: id, title, `expect` (the outcome tests/test_demo_presets.py asserts), a story that says WHY, and `flow` (the
+# request body for a trace: src, dst, port, protocol, optional application/user/start_at/return). The web UI lists them as
+# scenario cards and `norn demo scenarios` prints them as CLI commands. Changing a device model usually changes a preset.
 PRESETS: list[dict[str, Any]] = [
     {"id": "dc-to-prod-web", "title": "DC user → prod web (HTTPS)", "expect": "REACHABLE",
      "story": "Full hybrid path: IOS-XE ACL, DC firewall via Panorama (HA follow), IPsec to TGW, "
@@ -719,7 +722,13 @@ _installed: dict[str, Any] = {}
 
 
 def install() -> Any:
-    """Plug the simulators in and return the demo Inventory. Idempotent."""
+    """Plug the simulators in and return the demo Inventory. Idempotent.
+
+    Sets the four transport seams (Cisco connection, PAN-OS session, SCM transport, AWS backend): the real drivers, the
+    engine and the read-only guards then run unchanged on top of the simulators. Also sets placeholder credential variables
+    (only where unset), points the discovery cache at a temp directory, and calls `audit.mark_demo()`, after which every
+    audit record in this process carries `"demo": true`. The seams and that flag are process-wide and are never undone, so
+    a test that needs real behaviour afterwards must reset them itself."""
     if "inventory" in _installed:
         return _installed["inventory"]
     from norn import audit

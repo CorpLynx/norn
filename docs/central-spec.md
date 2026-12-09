@@ -371,6 +371,9 @@ and `norn serve` behave as today).
 
 ## 10. Rules for Norn Central (added to AGENTS.md)
 
+The rules as first approved. Password sign-in (D28) changed C2, C3 and C5 and added C13: the current wording is
+in section 16.9 and in AGENTS.md, which wins.
+
 - C1. Norn's hard rules all hold. Norn Central has no device request path of its own: devices are reached only
   through Norn (`App` in-process, or a `norn` subprocess), so the guards, deadlines and audit apply unchanged.
 - C2. One way in: a verified signed token on every request but `/healthz` (dev sign-in only with `--demo` on

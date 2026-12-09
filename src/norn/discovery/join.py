@@ -18,6 +18,9 @@ from norn.inventory import Inventory, Link, LinkEnd
 
 @dataclass
 class JoinResult:
+    """Candidate links (not yet merged with the declared ones or the store) and the neighbour addresses seen but not in
+    the inventory."""
+
     links: list[Link] = field(default_factory=list)
     candidates: list[Candidate] = field(default_factory=list)
 
@@ -46,6 +49,8 @@ def _owner(inv: Inventory, ip: str | None, crawled: dict[str, set[str]] | None =
 
 
 class _Builder:
+    """Collects links by id. The same link found from both of its ends is one link with the stronger origin."""
+
     def __init__(self, inv: Inventory) -> None:
         self.inv = inv
         self.links: dict[str, Link] = {}
@@ -71,6 +76,15 @@ def _device_end(inv: Inventory, t: TunnelEnd) -> LinkEnd:
 
 
 def join(observations: Iterable[Observation], inv: Inventory) -> JoinResult:
+    """Pair observations into candidate links. Three joins, tried in this order, each tunnel used once:
+
+    1. a device tunnel's peer IP is an AWS VPN tunnel's outside IP; `learned` only if the tunnel's local IP is also
+       the customer gateway's IP (else the device is behind NAT: `inferred`);
+    2. a device tunnel's local IP is a Prisma service connection's customer-side IP;
+    3. two devices' tunnels see each other (each one's peer is the other's local), or one device's peer is another
+       inventory device's address (`inferred`: only one side was asked).
+
+    An address that is not an inventory device becomes a Candidate (recorded, never contacted). Pure: no I/O."""
     obs = list(observations)
     tunnels = [o for o in obs if isinstance(o, TunnelEnd) and o.device in inv.devices]
     vpns = [o for o in obs if isinstance(o, AwsVpn)]
@@ -81,6 +95,7 @@ def join(observations: Iterable[Observation], inv: Inventory) -> JoinResult:
             crawled[k].add(o.device)
     b = _Builder(inv)
     candidates: dict[tuple[str, str], Candidate] = {}
+    # `used` keeps a tunnel that already joined AWS or Prisma from also being joined to a device in step 3.
     used: set[int] = set()  # tunnels (by index) that took part in some link
 
     # 1. device tunnel <-> AWS VPN tunnel: peer = AWS outside IP; local = customer gateway IP (else NAT: inferred)

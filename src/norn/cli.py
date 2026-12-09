@@ -21,6 +21,10 @@ from norn.output import clean, emit, exit_code
 
 
 class Ctx:
+    """Per-invocation state shared by every command through `pass_ctx`: the global options, the two consoles (stdout for
+    results, stderr for status and warnings, so `-o json` output stays clean to pipe) and the lazily loaded inventory.
+    With --demo the inventory is the built-in simulated lab, which also installs the simulated transports."""
+
     def __init__(self, inventory_path: str | None, output: str, query: str | None, no_color: bool, debug: bool,
                  demo: bool = False):
         self.inventory_path = inventory_path
@@ -34,6 +38,7 @@ class Ctx:
 
     @property
     def inv(self) -> Inventory:
+        """Loaded on first use, so commands that need no inventory (`viz render`) work without one."""
         if self._inv is None:
             if self.demo:
                 from norn.demo import install
@@ -47,6 +52,7 @@ class Ctx:
         emit(self.console, data, self.output, self.query, verbose=verbose)
 
     def status(self, message: str) -> Any:
+        """A spinner on stderr, only for table output on a terminal; otherwise a no-op that keeps pipes clean."""
         if self.output == "table" and self.err.is_terminal:
             return self.err.status(message)
         return _Null()
@@ -103,6 +109,7 @@ def flow_options(require_port: bool = False) -> Callable[[Callable[..., Any]], C
     return deco
 
 
+# Commands that take a flow add these options with @flow_options(), then build the Flow with make_flow().
 def make_flow(source: str, destination: str, port: int | None, protocol: str, source_port: int | None,
               application: str | None, user: str | None) -> Flow:
     if protocol in ("tcp", "udp", "6", "17") and port is None:
@@ -177,6 +184,7 @@ def trace_run(ctx: Ctx, source: str, destination: str, port: int | None, protoco
     """Trace SOURCE -> DESTINATION across every device and cloud component on the path."""
     from norn.engine import Tracer
 
+    # Exit codes (D8): 0 REACHABLE/EXITED, 3 BLOCKED, 4 INCOMPLETE, 1 error, 2 usage; output.exit_code decides.
     flow = make_flow(source, destination, port, protocol, source_port, application, user)
     inv = ctx.inv  # load (and validate) before the spinner starts
     with ctx.status(f"tracing {flow.describe()}") as status:
@@ -1269,7 +1277,9 @@ _GLOBAL_FLAGS = {"--no-color", "--debug", "--demo"}
 
 def hoist_global_options(argv: list[str]) -> list[str]:
     """Allow global options anywhere on the line, as the AWS CLI does
-    (`norn trace run ... --output json`)."""
+    (`norn trace run ... --output json`). Click only accepts group options before the subcommand, so these are moved
+    to the front before click sees the line (D7). Everything after a bare `--` is left alone. When you add a global
+    option to `cli`, add it to _GLOBAL_WITH_VALUE or _GLOBAL_FLAGS too, or it will only work before the subcommand."""
     globals_, rest = [], []
     i = 0
     while i < len(argv):
@@ -1295,6 +1305,9 @@ def hoist_global_options(argv: list[str]) -> list[str]:
 
 
 def main() -> None:
+    """Console-script entry point. click runs with standalone_mode=False so that this function maps every failure to
+    an exit code: NornError (a user-facing problem, no traceback) is 1, Ctrl-C is 130, anything unexpected is 1
+    with a one-line message unless --debug asks for the traceback. Messages are `clean`ed: they may hold device text."""
     import warnings
 
     # Inventory and driver warnings: one plain line each, not Python's file:line format.

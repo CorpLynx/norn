@@ -53,6 +53,9 @@ MANIFEST = "manifest.routes.json"
 
 @dataclass
 class Result:
+    """What happened to one device or account/region. `file` is set when a capture was written; `error` when nothing
+    was (the other devices carry on). A capture can be written with `notes`: it is usable but incomplete."""
+
     target: str
     platform: str
     file: str = ""
@@ -69,6 +72,8 @@ class Result:
 def vrf_names(show_vrf: str) -> list[str]:
     """VRF names with IPv4 from `show vrf` (IOS-XE: Name, Default RD, Protocols, Interfaces)."""
     names = []
+    # Only VRFs with an ipv4 address family have an IPv4 table to read. A long interface list wraps onto
+    # lines indented with spaces only; those are not VRF rows.
     for line in show_vrf.splitlines():
         parts = line.split()
         if not parts or parts[0] in ("Name", "%") or line.startswith("  " * 6):
@@ -81,6 +86,8 @@ def vrf_names(show_vrf: str) -> list[str]:
 
 
 def collect_iosxe(device: Any, out: Path, log: Callable[[str], None]) -> Result:
+    """One router into <name>.iosxe.txt: each command's output after a `!! command:` marker. Only `show ip route` is
+    required; a failed `show version`, `show vrf` or per-VRF table is recorded as a note and the rest still saved."""
     from norn.drivers.cisco_iosxe import CiscoClient
 
     res = Result(device.name, "iosxe")
@@ -120,6 +127,8 @@ PANOS_ADVANCED = "<show><advanced-routing><route></route></advanced-routing></sh
 
 
 def collect_panos(device: Any, panorama: Any, out: Path, log: Callable[[str], None]) -> Result:
+    """One firewall into <name>.panos.xml: a bundle element holding each answered request's <response>. The answers are
+    re-parsed with defusedxml (which refuses entity tricks) before they are written."""
     from norn.drivers.panos import make_client
 
     res = Result(device.name, "panos")
@@ -142,6 +151,8 @@ def collect_panos(device: Any, panorama: Any, out: Path, log: Callable[[str], No
     try:
         ask(PANOS_INFO)
         ask(PANOS_IFACES)
+        # The device's configured routing engine first. If it does not answer (the other engine is in use), try the
+        # other; only when both fail is there nothing to save. parsers.panos ignores the error answer of the idle one.
         first, second = (
             (PANOS_ADVANCED, PANOS_LEGACY) if device.routing_engine == "advanced" else (PANOS_LEGACY, PANOS_ADVANCED)
         )
@@ -161,6 +172,8 @@ TGW_ROUTE_FILTER = [{"Name": "state", "Values": ["active", "blackhole"]}]
 
 
 def collect_aws(env: Any, account: Any, region: str, out: Path, log: Callable[[str], None]) -> Result:
+    """One account and region into <account>-<region>.aws.json (the EC2 API's own answers under "data"). Only
+    DescribeRouteTables is required; any other failed read is a note, and its objects are simply missing."""
     from norn import aws_read
 
     acct = account.account_id
@@ -201,6 +214,7 @@ def collect_aws(env: Any, account: Any, region: str, out: Path, log: Callable[[s
         }
     data["TransitGatewayRouteTables"] = tgw_rts
 
+    # Routes can point at a managed prefix list instead of a CIDR; the parser expands it, so its entries are needed.
     prefix_lists = set()
     for rtb in data["RouteTables"]:
         for r in rtb.get("Routes", []) or []:
@@ -245,6 +259,10 @@ def collect(*args: Any, **kwargs: Any) -> list[Result]:
     """
     with audit.mode("routes"):
         return _collect(*args, **kwargs)
+
+
+# `_collect` always writes the manifest, even when every target failed: `routes build` reads it for the run time
+# and for the failures it shows as page warnings.
 
 
 def _collect(

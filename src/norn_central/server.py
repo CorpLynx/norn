@@ -110,6 +110,10 @@ def _job_summary(job: Any) -> dict[str, Any]:
 
 
 def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
+    """Build the request handler class for one CentralApp.
+
+    Pages and static files are read into memory here, once. To add a route: add a `Route` in `_routes` (its `action`
+    names the permission in authz.MIN_ROLE) and an `r_<name>` method on Handler; `_handle` does the rest in order."""
     cfg = capp.cfg
     dev = cfg.auth_mode == "dev"
     local = cfg.auth_mode == "local"
@@ -224,6 +228,10 @@ def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
                                   capp.sessions.trusted if capp.sessions else ())
 
         def _identify(self, path: str, route: Route) -> Any:
+            """The Identity, or None after answering the request (a 303 to /login, or a 401 or 403 JSON error).
+
+            Rejections are audited: plain identity headers or a 403 or any dev-mode refusal as `access_denied`, a
+            bad token as `token_rejected`. A request with no credentials at all is not logged (just noise)."""
             try:
                 return identify(self.headers, cfg, capp.verifier, capp.sessions)
             except AuthError as exc:
@@ -264,6 +272,9 @@ def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
                             "method not allowed" if known or method not in ("GET", "POST") else "not found")
                 return
             route, m = found
+            # Pipeline from here: identity (401/403), then the permission table (403), then the route itself.
+            # `anonymous` routes skip identity: sign-in pages and static files in local mode, and pages in dev mode
+            # when the browser sent no X-Norn-Dev-User (a navigation cannot). Every /api route still needs one.
             anonymous = route.public or (dev and route.page and DEV_HEADER not in {k.lower() for k in self.headers.keys()})
             anonymous = anonymous or (local and route.name == "static")
             identity = None
@@ -271,6 +282,7 @@ def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
                 identity = self._identify(path, route)
                 if identity is None:
                     return
+            # Everything inside this scope is audited with the actor, including device requests Norn makes in-process.
             scope = (audit.actor(identity.id, identity.name, identity.role) if identity
                      else contextlib.nullcontext())
             with scope:

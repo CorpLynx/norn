@@ -8,7 +8,7 @@ resources:
   - configmap-central.yaml
   - configmap-inventory.yaml
   - configmap-oauth2-proxy.yaml
-  - secret-example.yaml
+  - secret-example.yaml   # placeholders only: remove once the real Secrets exist
   - deployment.yaml
   - service.yaml
   - ingress.yaml

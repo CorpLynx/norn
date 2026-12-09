@@ -6,7 +6,7 @@ Each lookup returns `Found`, `Unusable` or None:
   far ends. The engine turns this into an UNKNOWN link hop and the trace ends INCOMPLETE (never guess).
 - None: nothing known; the engine carries on exactly as today.
 
-Not wired into the engine yet (M3). Pure: the clock is an argument.
+The engine builds one per Tracer (engine._topology_view) and asks it for every link hop. Pure: the clock is an argument.
 """
 
 from __future__ import annotations
@@ -67,6 +67,10 @@ def _age(seconds: float) -> str:
 
 
 class TopologyView:
+    """Declared links (always) plus learned ones from the store (when the inventory's `topology:` section and the caller
+    allow it). `use_learned` False gives exactly the declared-only behaviour. Staleness: a learned link is `fresh` until
+    policy.ttl_fresh since it was last confirmed, `stale` (usable, hop WARN) until ttl_max, then expired (Unusable)."""
+
     def __init__(self, inv: Inventory, state: StoreState | None, now: float, *, use_learned: bool | None = None) -> None:
         self.inv = inv
         self.now = now
@@ -112,6 +116,8 @@ class TopologyView:
         dev = self.inv.devices.get(end.device or "")
         return dev.platform if dev else None
 
+    # Looks up every learned link with an end matching `key`. Different far ends, or any matching link that is
+    # inferred, in conflict, absent or expired, makes the whole answer Unusable: Norn never picks one of several.
     def _learned_lookup(self, key: tuple[str, ...]) -> Lookup:
         matches: list[tuple[Link, LinkEnd]] = []
         for lk in self._learned:

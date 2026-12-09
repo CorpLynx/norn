@@ -34,6 +34,9 @@ def ip_owners(snap: Snapshot) -> dict[str, list[tuple[str, str, str]]]:
 
 
 def resolve(snap: Snapshot) -> Snapshot:
+    """Fill in `NextHop.to` for every route, add "neighbor" gateways for next hops outside the captures, and build the
+    graph edges. Changes `snap` in place and returns it. Connected and local routes are skipped: they have no next
+    hop to join. Runs once, after all captures are merged, because a next hop in one file can be an interface in another."""
     tables = {t.id: t for t in snap.tables}
     gateways: dict[str, Gateway] = {g.id: g for g in snap.gateways}
     owners = ip_owners(snap)
@@ -58,6 +61,8 @@ def resolve(snap: Snapshot) -> Snapshot:
                 if n in tables and tables[n].kind in DEVICE_TABLE_KINDS:
                     vpn_of[device_of[n]].add(g.id)
 
+    # Only when a device is joined to exactly one VPN is the match unambiguous. A 169.254.x.x next hop, or a tunnel
+    # interface with no next hop, is then the tunnel into that VPN. With two VPNs it is left unresolved.
     def tunnel_vpn(t_device: str, ip_text: str, if_name: str) -> str:
         vpns = vpn_of.get(t_device, set())
         if len(vpns) != 1:
@@ -97,6 +102,7 @@ def resolve(snap: Snapshot) -> Snapshot:
                 if any(o[0] == t.id for o in found):
                     continue  # its own address: nothing to resolve
                 if found:
+                    # An address on several interfaces is ambiguous: take one deterministically and warn.
                     # Prefer another device: two VRFs of one box sharing an address is the odd case.
                     found = sorted(found, key=lambda o: o[2] == t.device)
                     h.to = found[0][0]
@@ -115,6 +121,7 @@ def resolve(snap: Snapshot) -> Snapshot:
                         r.note + "; " if r.note else ""
                     ) + "tunnel matched to the only AWS VPN joined to this device"
                     continue
+                # fe80:: next hops repeat on every link, so a neighbor is per device, not shared across the network.
                 link_local = isinstance(ip, ipaddress.IPv6Address) and ip.is_link_local
                 gid = f"nbr:{key}%{t.device}" if link_local else f"nbr:{key}"
                 if gid not in gateways:
@@ -133,6 +140,8 @@ def resolve(snap: Snapshot) -> Snapshot:
     return snap
 
 
+# Three kinds of edge: `route` (a table's routes point at a node, prefixes merged into one edge), `pass` (a gateway
+# continues into a table) and `link` (two devices have interfaces in one subnet, so the graph shows them side by side).
 def _edges(snap: Snapshot, tables: dict, gateways: dict, device_of: dict) -> list[Edge]:  # type: ignore[type-arg]
     nodes = set(tables) | set(gateways) | {d.id for d in snap.devices}
     agg: dict[tuple[str, str], list[str]] = defaultdict(list)

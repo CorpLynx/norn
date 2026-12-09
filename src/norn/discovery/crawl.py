@@ -66,6 +66,11 @@ class CrawlResult:
 
 
 class Crawler:
+    """One crawl. run() reads the previous store, collects observations (Panorama, AWS regions and SCM in parallel, then
+    devices with a small session pool), joins them, merges, saves and audits. Every subject is guarded: a failure of any
+    kind makes it `Unanswered`, which keeps its stored links untouched. Limits come from the inventory's `topology:`
+    crawl section (policy.CrawlLimits)."""
+
     def __init__(self, inv: Inventory, *, scope: str = "all", devices: tuple[str, ...] = (), aws: bool = True,
                  prisma: bool = True, force: bool = False, timeout: float | None = None,
                  store: TopologyStore | None = None, clock: Callable[[], float] = time.time,
@@ -248,6 +253,8 @@ class Crawler:
                       f"links={len(found.links)} new={len(report.new)} changed={len(report.changed)}", "ok")
         return CrawlResult(run, state, report, len(obs), skipped, str(path))
 
+    # Order matters: Panorama first (its device list says which firewall is the active HA member), then control planes,
+    # then devices. A device crawled within `cooldown`, or whose login failed recently, is skipped and not marked answered.
     def _collect(self, previous: StoreState, now: float) -> tuple[list[Observation], dict[str, str]]:
         obs: list[Observation] = []
         skipped: dict[str, str] = {}

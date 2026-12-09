@@ -3,7 +3,7 @@
 `keep_fields` is the filter that must run on every DescribeVpnConnections / DescribeCustomerGateways answer before
 anything else sees it: the per-run cache, Evidence, the audit log. It keeps only the listed keys, so a pre-shared
 key (`CustomerGatewayConfiguration`, `Options.TunnelOptions[].PreSharedKey`) or any field AWS adds later is dropped.
-M2 wires it into `AwsEnv._boto_call_once` and the backend path; today it is only tested.
+drivers/aws.py applies it in `AwsEnv._boto_call_once`, so every caller sees only the kept fields.
 
 Joining (V22, unverified): a tunnel's AWS outside IP is `Options.TunnelOptions[].OutsideIpAddress` (else
 `VgwTelemetry[].OutsideIpAddress`), its state is `VgwTelemetry[].Status` (UP/DOWN) for that IP, the customer gateway

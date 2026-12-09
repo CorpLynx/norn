@@ -81,10 +81,16 @@ def _row_to_job(row: sqlite3.Row) -> JobRecord:
 
 
 class Store:
+    """All persistent state in one SQLite file: traces, jobs, route snapshots, schedule state and sessions.
+
+    Ownership filtering (who may see what) is done here in SQL for list calls; single-item checks are in authz and
+    CentralApp. Per-trace and per-job files live in the data directory, not in this database."""
+
     def __init__(self, path: Path):
         self.path = Path(path)
         if self.path.is_symlink():
             raise OSError(f"{self.path} is a symlink; refusing to follow it")
+        # Create the file 0600 before SQLite opens it, or SQLite would make it with the process umask (C9).
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             os.fchmod(fd, 0o600)

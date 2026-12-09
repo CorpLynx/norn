@@ -27,6 +27,7 @@ def _role(identity) -> str | None:
 
 
 def _min_role(action: str, cfg) -> str | None:
+    """The lowest role for an action, or None for an unknown one (deny by default, C5). Any `admin.*` is admin."""
     if action == "console":
         return "operator" if getattr(cfg, "console_operators", False) else "admin"
     if action.startswith("admin.") and len(action) > len("admin."):
@@ -46,6 +47,8 @@ def may_run(identity, kind_role: str) -> bool:
 
 
 def can_see(identity, owner_id: str, shared: bool) -> bool:
+    """Ownership (C6): the owner, anyone when it is shared, and admins. The caller audits an admin's read of a
+    private item (`admin_read`)."""
     role = _role(identity)
     if role is None:
         return False
@@ -61,4 +64,5 @@ def can_change(identity, owner_id: str) -> bool:
 
 
 def permissions(identity, cfg) -> list[str]:
+    """The actions this identity may take, for `/api/me` and the bootstrap, so pages hide what would be refused."""
     return sorted(a for a in MIN_ROLE if allowed(identity, a, cfg))

@@ -139,6 +139,10 @@ def _check(p: Param, value: Any) -> Any:
 # ----- kinds -------------------------------------------------------------------------------------------------------
 @dataclass(frozen=True)
 class Kind:
+    """One runnable command. `params` says what a user may send; `build` makes the argv from validated values only.
+
+    `role` is the lowest role that may run it. `on_done` names a CentralApp hook ("routes_snapshot" or "aws_map")."""
+
     name: str
     title: str
     group: str
@@ -185,6 +189,8 @@ _Entry = tuple[str, str, str]
 
 
 def _template(command: str, entries: list[_Entry], fixed: Callable[[Any], list[str]] | None = None) -> Callable:
+    """Make the `build` function for a kind. The command words and every option name come from this file; a user value
+    is only ever placed right after its own option, and `validate` has already refused anything flag-like."""
     words = command.split()
 
     def build(params: dict, ctx: Any) -> list[str]:
@@ -300,6 +306,8 @@ _KINDS = [
           [("--only", "only", "r"), ("--platform", "platforms", "r")], on_done="routes_snapshot", fixed=_captures),
 ]
 
+# To add a kind: append one `_kind(...)` above, then add a test in tests/test_central_kinds.py. The parity test fails
+# when a Norn command is neither here nor in IN_PROCESS / NOT_CARRIED below.
 REGISTRY: dict[str, Kind] = {k.name: k for k in _KINDS}
 
 IN_PROCESS: dict[str, str] = {

@@ -9,11 +9,14 @@ images:
     newName: <account-id>.dkr.ecr.<region>.amazonaws.com/norn-central
     newTag: "0.0.0"   # pin a tag; add @sha256 digest via digest: when known
 patches:
+  # Use the encrypted gp3 StorageClass defined in storageclass.yaml.
   - target: {kind: PersistentVolumeClaim, name: norn-central-data}
     patch: |-
       - op: add
         path: /spec/storageClassName
         value: norn-gp3
+  # Swap the base's nginx annotations for the ALB ones: IP targets, health check on oauth2-proxy's /ping, and an idle
+  # timeout of 180 s because a trace may run its full 120 s deadline (the ALB default is 60 s).
   - target: {kind: Ingress, name: norn-central}
     patch: |-
       - op: replace

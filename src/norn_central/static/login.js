@@ -12,6 +12,7 @@ if (typeof document !== "undefined") {
   const post = (path, body) => fetch(path, { method: "POST", headers: HEADERS, credentials: "same-origin", body: JSON.stringify(body || {}) });
   document.addEventListener("DOMContentLoaded", () => {
     const page = document.body.dataset.page;
+    /* /logout serves this same script: end the session on the server, then go to the sign-in page. */
     if (page === "logout") {
       post("/api/logout").catch(() => null).then(() => location.replace("/login"));
       return;
@@ -21,6 +22,8 @@ if (typeof document !== "undefined") {
     const err = document.getElementById("lerr");
     const pw = document.getElementById("password");
     const go = document.getElementById("go");
+    /* One message for every failed sign-in (401), as the server gives one answer; a 429 shows the lockout wait. The
+       password field is cleared after every attempt and nothing is written to storage. */
     form.addEventListener("submit", async (ev) => {
       ev.preventDefault();
       err.textContent = "";

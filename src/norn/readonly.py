@@ -48,6 +48,8 @@ _CISCO_MAX = 400
 
 
 def check_cisco_command(command: str) -> str:
+    """Return `command` if it matches an allowlist pattern exactly, else raise ReadOnlyViolation. Called by the Cisco
+    client for every command and by the web console; there is no other way to reach the device."""
     ok = (isinstance(command, str) and len(command) <= _CISCO_MAX and command.isascii()
           and any(p.fullmatch(command) for p in _CISCO_ALLOWED))
     if ok:
@@ -103,6 +105,9 @@ _PANOS_XPATH = re.compile(
 
 
 def check_panos_request(params: dict[str, str], panorama: bool = False) -> dict[str, str]:
+    """Validate the query parameters of one PAN-OS XML API request (type, cmd, action, xpath, target, vsys) and return
+    them, or raise ReadOnlyViolation. `panorama=True` means the request goes to Panorama itself, where `<test>` is
+    refused unless it carries `target=<serial>`."""
     req_type = params.get("type")
     if req_type == "op":
         cmd = params.get("cmd", "").lstrip()
@@ -222,6 +227,8 @@ def check_aws_operation(service: str, operation: str) -> None:
 
 
 def _aws_before_call(model: Any = None, **_: Any) -> None:
+    """botocore `before-call` hook: runs before the request is signed or sent, so a refused call never leaves the
+    process. The refusal is audited here too, because this hook is the last line of defence for AWS."""
     service = getattr(getattr(model, "service_model", None), "service_name", "")
     try:
         check_aws_operation(service, getattr(model, "name", ""))
@@ -231,6 +238,7 @@ def _aws_before_call(model: Any = None, **_: Any) -> None:
 
 
 def _events(session: Any) -> Any:
+    """The botocore event emitter of a boto3 or botocore session."""
     return session.events if hasattr(session, "events") else session._session.get_component("event_emitter")
 
 

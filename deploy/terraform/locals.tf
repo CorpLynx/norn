@@ -21,6 +21,7 @@ locals {
   namespace       = "norn-central"
   service_account = "norn-central"
 
+  # The accounts the hub role may assume NornReadOnly in; the cluster's own account is added when its local role is made.
   spoke_account_ids = distinct(concat(var.spoke_account_ids, var.create_local_spoke_role ? [local.account_id] : []))
 
   tags = merge(var.tags, {
@@ -28,6 +29,7 @@ locals {
     ManagedBy   = "terraform"
   })
 
+  # One EKS access entry per admin principal, with the cluster-admin policy (the cluster creator is not implicit admin).
   admin_access_entries = {
     for idx, arn in var.admin_principal_arns : "admin-${idx}" => {
       principal_arn = arn

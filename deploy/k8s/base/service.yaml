@@ -2,6 +2,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: norn-central
+# Port 4180 is oauth2-proxy. Norn Central itself is not exposed: it listens on the pod's loopback only.
 spec:
   selector: {app: norn-central}
   ports:

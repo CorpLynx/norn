@@ -1,3 +1,4 @@
+# Replaces the base central.yaml: auth.mode local, listen 0.0.0.0 (C3's one exception), trusted_proxies for the ALB.
 apiVersion: v1
 kind: ConfigMap
 metadata:

@@ -335,6 +335,11 @@ def client_address(peer: str, forwarded: str | None, trusted: tuple) -> str:
 
 # ---- the service ---------------------------------------------------------------------------------
 class SessionService:
+    """Sign in, identify and sign out for `local` mode (spec 16). The cookie token is random; only its sha256 is stored.
+
+    The role is never kept in a session: `identify` reads it from the users file each time, so a changed role or a
+    removed user takes effect at the next request. Written so SAML can create sessions through the same table."""
+
     def __init__(self, store: Any, users: UserStore, *, session_hours: int, idle_minutes: int, trusted: tuple = (),
                  clock=time.time, slots: int = LOGIN_SLOTS, wait: float = LOGIN_WAIT):
         self.store, self.users, self.clock = store, users, clock
@@ -345,6 +350,8 @@ class SessionService:
 
     # -- sign in -------------------------------------------------------------------------------
     def login(self, name: str, password: str, ip: str, agent: str = "") -> tuple[str, Identity]:
+        """Check a password and start a session: (cookie token, Identity). Raises LoginRefused with 401 for any wrong
+        name or password (one answer, C13) or 429 when locked or busy. Failures count per name and per address."""
         self._refresh()
         key = name.strip().lower()[:64]
         now = self.clock()
@@ -375,6 +382,7 @@ class SessionService:
 
     @staticmethod
     def _check(password: str, entry: UserEntry | None) -> bool:
+        # An unknown name is checked against DUMMY_HASH so the time taken does not reveal whether the name exists.
         if len(password) > MAX_PASSWORD:
             return False
         stored = entry.password if entry else DUMMY_HASH
@@ -389,6 +397,7 @@ class SessionService:
 
     # -- who is calling ------------------------------------------------------------------------
     def identify(self, token: str | None) -> Identity:
+        """The Identity for a cookie token, else AuthError(401, "signed_out"). Every `_end` call below raises."""
         self._refresh()
         if not token:
             raise AuthError(401, "signed_out")

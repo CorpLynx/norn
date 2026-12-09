@@ -22,6 +22,8 @@ _AT_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 
 
 class ConfigError(Exception):
+    """Every problem found in central.yaml (or the users file), so an operator fixes them in one pass."""
+
     def __init__(self, problems: list[str]):
         self.problems = list(problems)
         super().__init__("; ".join(self.problems))
@@ -70,6 +72,11 @@ class OidcConfig:
 
 @dataclass(frozen=True)
 class CentralConfig:
+    """The whole validated configuration. Built only by `load_config` or `demo_config`; never edited afterwards.
+
+    `auth_mode` decides who proves identity: "proxy-oidc" (signed token from the sidecar), "local" (name and password
+    checked here, spec 16) or "dev" (a named demo user, `--demo` only). Fields after `listen` belong to local mode."""
+
     public_url: str
     port: int
     data_dir: Path
@@ -104,6 +111,7 @@ def default_data_dir() -> Path:
 
 
 def demo_config() -> CentralConfig:
+    """The built-in config for `norn-central --demo`: loopback, dev sign-in, three fixed users, the demo lab."""
     return CentralConfig(
         public_url="http://127.0.0.1:8765", port=8765, data_dir=default_data_dir(), inventory=None,
         auth_mode="dev",
@@ -118,6 +126,10 @@ def check_schedule_kinds(cfg: CentralConfig, known: set[str]) -> list[str]:
 
 
 def load_config(path: Path | str | None, *, demo: bool) -> CentralConfig:
+    """Read and check central.yaml. Raises ConfigError listing every problem; never returns a half-valid config.
+
+    Note the side effects of a successful check: `data_dir` is created (0700) if missing, and in local mode the users
+    file is parsed too. With `path` None only `--demo` is allowed."""
     if path is None:
         if demo:
             return demo_config()
@@ -133,6 +145,7 @@ def load_config(path: Path | str | None, *, demo: bool) -> CentralConfig:
         raw = {}
     if not isinstance(raw, dict):
         raise ConfigError([f"{path}: top level must be a mapping"])
+    # Each _check helper appends to `problems` and carries on, so one run reports everything that is wrong.
     problems: list[str] = []
     cfg = _build(raw, demo, problems)
     if problems or cfg is None:
@@ -163,6 +176,7 @@ def _build(raw: dict, demo: bool, problems: list[str]) -> CentralConfig | None:
         problems.append("auth must be a mapping with a mode")
         auth = {}
     mode = auth.get("mode")
+    # C3: `listen` may leave 127.0.0.1 only in local mode; the public_url rules also depend on mode and listen.
     listen = _listen(raw.get("listen", "127.0.0.1"), mode, problems)
     proxies = _proxies(raw.get("trusted_proxies"), problems)
     public_url = raw.get("public_url")
@@ -418,6 +432,7 @@ def _data_dir(value: Any, demo: bool, problems: list[str]) -> Path:
         problems.append("data_dir is required")
         return Path()
     path = Path(value).expanduser()
+    # lstat, not stat: a symlink is refused rather than followed (C9). A missing directory is created 0700.
     try:
         st = os.lstat(path)
     except FileNotFoundError:
@@ -460,6 +475,7 @@ def _inventory(value: Any, demo: bool, problems: list[str]) -> Path | None:
     except Exception as exc:                       # a malformed file must not leave a traceback
         problems.append(f"inventory: {type(exc).__name__}: {exc}")
         return path
+    # Norn's own check: with AWS accounts configured, the session policy must load or startup fails closed.
     if inv.aws_accounts:
         try:
             from norn.drivers.aws import session_policy
