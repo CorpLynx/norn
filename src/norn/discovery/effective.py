@@ -159,8 +159,10 @@ class _Build:
             return None  # nothing to connect to, and Norn does not guess an address
         name = self._name(platform, minserial, members, taken)
         merged = {**DEFAULT_ENV[platform], **(self.inv.defaults.get(platform) or {})}
-        engine = primary.get("routing_engine")
-        vrs = [v for v in (primary.get("virtual_routers") or ()) if isinstance(v, str) and v]
+        # an HA pair: the member the firewall itself answered for (routing engine set), not just the lower serial
+        routed = next((e.fact.data for e in members if e.fact.data.get("routing_engine")), primary)
+        engine = routed.get("routing_engine")
+        vrs = [v for v in (routed.get("virtual_routers") or ()) if isinstance(v, str) and v]
         dev = Device(
             name=name, platform=platform, host=str(mgmt) if mgmt else None,
             serial=str(primary.get("serial") or members[0].fact.key.split(":", 1)[-1]),

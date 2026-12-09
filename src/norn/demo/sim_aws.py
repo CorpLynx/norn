@@ -12,12 +12,23 @@ import copy
 import ipaddress
 from typing import Any
 
-from norn.demo.lab import AWS, REGION
-from norn.errors import NornError
+from norn.demo.lab import ACCT_NET, ACCT_PROD, ACCT_SHARED, AWS, REGION
+from norn.errors import CredentialError, NornError
 
 
 class SimAwsError(NornError):
     pass
+
+
+# AWS Organizations (auto-discovery AD2): the three lab accounts, one active account whose NornReadOnly role does not
+# exist yet (AssumeRole fails with AccessDenied) and one suspended account. Names as the lab's inventory gives them.
+ACCT_DENIED, ACCT_SUSPENDED = "999900001111", "999900002222"
+ORG_ACCOUNTS = [(ACCT_NET, "network", "ACTIVE"), (ACCT_PROD, "app-prod", "ACTIVE"),
+                (ACCT_SHARED, "shared-services", "ACTIVE"), (ACCT_DENIED, "sandbox-new", "ACTIVE"),
+                (ACCT_SUSPENDED, "retired", "SUSPENDED")]
+# DescribeRegions: only us-east-1 has VPCs (describe_vpcs answers empty elsewhere); ap-east-1 is not enabled.
+SIM_REGIONS = [("us-east-1", "opt-in-not-required"), ("us-west-2", "opt-in-not-required"),
+               ("eu-west-1", "opt-in-not-required"), ("af-south-1", "opted-in"), ("ap-east-1", "not-opted-in")]
 
 
 def _filters(params: dict[str, Any]) -> dict[str, list[str]]:
@@ -48,6 +59,7 @@ FILTER_PATHS = {
     "association.main": "Associations.Main",
     "association.gateway-id": "Associations.GatewayId",
     "vpc-id": "VpcId",
+    "service-name": "ServiceName",
     "subnet-id": "SubnetId",
     "transit-gateway-id": "TransitGatewayId",
     "resource-type": "ResourceType",
@@ -83,7 +95,25 @@ class Backend:
     def _owned(self, kind: str, account: str) -> list[dict[str, Any]]:
         return [r for r in self.m[kind] if r.get("OwnerId") == account]
 
+    def _org(self, op: str) -> dict[str, Any]:
+        """Organizations as AWS answers it, e-mail addresses included (AwsEnv's keep-list cuts them)."""
+        if op == "describe_organization":
+            return {"Organization": {"Id": "o-labexample1", "Arn": f"arn:aws:organizations::{ACCT_NET}:organization/o-labexample1",
+                                     "FeatureSet": "ALL", "MasterAccountId": ACCT_NET,
+                                     "MasterAccountEmail": "root@acme.example"}}
+        return {"Accounts": [{"Id": i, "Arn": f"arn:aws:organizations::{ACCT_NET}:account/o-labexample1/{i}",
+                              "Email": f"{n}@acme.example", "Name": n, "Status": st, "State": st}
+                             for i, n, st in ORG_ACCOUNTS]}
+
     def call(self, account: str, region: str, op: str, params: dict[str, Any]) -> dict[str, Any]:
+        if op in ("describe_organization", "list_accounts"):
+            return self._org(op)
+        if account in (ACCT_DENIED, ACCT_SUSPENDED):  # what AwsEnv raises when sts:AssumeRole is refused
+            raise CredentialError(f"assume role arn:aws:iam::{account}:role/NornReadOnly failed: AccessDenied "
+                                  "(simulated: the role is not deployed here)")
+        if op == "describe_regions":
+            want = {v for f in params.get("Filters", []) if f["Name"] == "opt-in-status" for v in f["Values"]}
+            return {"Regions": [{"RegionName": r, "OptInStatus": st} for r, st in SIM_REGIONS if not want or st in want]}
         if region != REGION:
             return _EMPTY.get(op, {})
         m = self.m

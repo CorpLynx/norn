@@ -133,6 +133,12 @@ def test_hub_role_parses():
     stmt = tpl["Resources"]["HubRole"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][0]
     assert stmt["Resource"] == "arn:aws:iam::*:role/NornReadOnly"
     assert stmt["Action"] == "sts:AssumeRole"
+    # NornOrgReader (account discovery): only when its ARN is given, and then exactly that one role.
+    org = tpl["Resources"]["HubRole"]["Properties"]["Policies"][1]["Fn::If"]
+    assert org[0] == "HasOrgReader" and org[2] == {"Ref": "AWS::NoValue"}
+    assert org[1]["PolicyDocument"]["Statement"] == [
+        {"Effect": "Allow", "Action": "sts:AssumeRole", "Resource": {"Ref": "OrgReaderRoleArn"}}]
+    assert tpl["Parameters"]["OrgReaderRoleArn"]["Default"] == ""
 
 
 def test_oauth2_proxy_cfg():

@@ -95,8 +95,13 @@ def run_discovery(inv: Inventory, *, only: Any = None, dry_run: bool = False,
                                      error=clean_text(f"{type(exc).__name__}: {exc}", 300))]
             for res in got:
                 if res.answered:
-                    for obs in res.observed:
-                        ctx.found.setdefault(obs.fact.kind, []).append(obs.fact)
+                    for obs in res.observed:  # one fact per key; a later report (panos after panorama) replaces it
+                        facts = ctx.found.setdefault(obs.fact.kind, [])
+                        at = next((i for i, f in enumerate(facts) if f.key == obs.fact.key), None)
+                        if at is None:
+                            facts.append(obs.fact)
+                        else:
+                            facts[at] = obs.fact
             results += got
         estate = _finish(inv, previous, results, now, run_id)
         summary = _summary(run_id, names, results, estate)

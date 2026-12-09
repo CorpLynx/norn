@@ -146,6 +146,7 @@ class Firewall:
             return ok(f"<system><hostname>{ha}</hostname><ip-address>{PANORAMA['mgmt'].get(self.serial, self.dev['mgmt'])}"
                       f"</ip-address><model>{self.dev['model']}</model><serial>{self.serial}</serial>"
                       f"<sw-version>{self.dev['version']}</sw-version><app-version>8911-9134</app-version>"
+                      f"<advanced-routing>{'on' if self.dev.get('advanced_routing') else 'off'}</advanced-routing>"
                       f"<uptime>212 days, 4:17:09</uptime><operational-mode>normal</operational-mode></system>")
         if key.startswith("show/routing"):
             rows = "".join(f"<entry><virtual-router>default</virtual-router><destination>{p}</destination>"

@@ -18,7 +18,9 @@ Assumed formats (V21, unverified; tag names from pan-os-python and the PAN-OS CL
 
 from __future__ import annotations
 
+import ipaddress
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from norn.discovery.model import (InterfaceAddr, ManagedFirewall, TunnelEnd, clean_text, is_token, join_ip,
@@ -104,4 +106,109 @@ def interface_addresses(device: str, root: Any, prov: ProvFactory, row_cap: int 
         ip = join_ip(_text(e, "ip").split("/")[0])
         if ip and is_token(intf):
             out.append(InterfaceAddr(device, intf, ip, prov("panos:show interface all", {"interface": intf, "ip": ip})))
+    return out
+
+
+# ---- auto-discovery (docs/autodiscovery-spec.md 6.2): firewall identity, routing engine, interfaces ----------------------
+@dataclass(frozen=True)
+class SystemInfo:
+    """`<show><system><info>` (C1). `advanced_routing` is True for `on`, False for `off`, None when the field is absent."""
+
+    serial: str
+    hostname: str
+    model: str
+    version: str
+    advanced_routing: bool | None
+
+
+@dataclass(frozen=True)
+class IfaceRow:
+    """One `<show><interface>all` (C2) row that has an IPv4 address. `vrf` is the virtual router (`vr:<name>`) or the
+    logical router (`lr:<name>`) the interface forwards in, None when the row names neither."""
+
+    interface: str
+    ip: str
+    prefix_len: int | None
+    zone: str | None
+    vrf: str | None
+
+
+def system_info(root: Any) -> SystemInfo:
+    what = "show system info"
+    system = _result(root, what).find("system")
+    if system is None:
+        raise DeviceError(f"{what}: no <system>")
+    serial = _text(system, "serial")
+    if not _SERIAL.fullmatch(serial):
+        raise DeviceError(f"{what}: unexpected serial {serial!r}")
+    flag = _text(system, "advanced-routing").lower()
+    return SystemInfo(serial=serial, hostname=_text(system, "hostname"), model=_text(system, "model"),
+                      version=_text(system, "sw-version"),
+                      advanced_routing=True if flag == "on" else False if flag == "off" else None)
+
+
+def _router(fwd: str) -> str | None:
+    kind, _, name = fwd.partition(":")
+    name = clean_text(name, 63)
+    return name if kind in ("vr", "lr") and name and is_token(name) else None
+
+
+def interface_rows(root: Any, row_cap: int = DEFAULT_ROW_CAP) -> list[IfaceRow]:
+    """Every `ifnet/entry` with a usable IPv4 address (link-local, loopback and `N/A` rows are left out, as in
+    `interface_addresses`). An entry with no `<ip>` or an unreadable one is not an address, never an error."""
+    what = "show interface all"
+    ifnet = _result(root, what).find("ifnet")
+    if ifnet is None:
+        raise DeviceError(f"{what}: no <ifnet>")
+    entries = ifnet.findall("entry")
+    check_rows(len(entries), row_cap, what)
+    out = []
+    for e in entries:
+        intf = normalise_interface(_text(e, "name"), "panos")
+        raw = _text(e, "ip").split()[0] if _text(e, "ip") else ""
+        ip = join_ip(raw.split("/")[0])
+        if not ip or not is_token(intf):
+            continue
+        prefix = None
+        if "/" in raw:
+            try:
+                prefix = ipaddress.ip_interface(raw).network.prefixlen
+            except ValueError:
+                prefix = None
+        zone = clean_text(_text(e, "zone"), 63) or None
+        out.append(IfaceRow(intf, ip, prefix, zone if zone and is_token(zone) else None, _router(_text(e, "fwd"))))
+    return out
+
+
+@dataclass(frozen=True)
+class PanoramaDevice:
+    """One `<show><devices><all>` (C11) entry, with the software version `ManagedFirewall` does not carry."""
+
+    serial: str
+    hostname: str
+    mgmt_ip: str | None
+    model: str
+    version: str
+    connected: bool
+    ha_state: str | None
+    ha_peer_serial: str | None
+
+
+def panorama_devices(root: Any, row_cap: int = DEFAULT_ROW_CAP) -> list[PanoramaDevice]:
+    what = "show devices all"
+    devices = _result(root, what).find("devices")
+    if devices is None:
+        raise DeviceError(f"{what}: no <devices>")
+    entries = devices.findall("entry")
+    check_rows(len(entries), row_cap, what)
+    out = []
+    for e in entries:
+        serial = _text(e, "serial") or clean_text(e.get("name"))
+        if not _SERIAL.fullmatch(serial):
+            raise DeviceError(f"{what}: unexpected serial {serial!r}")
+        peer = _text(e, "ha/peer/serial") or None
+        out.append(PanoramaDevice(
+            serial=serial, hostname=_text(e, "hostname"), mgmt_ip=join_ip(_text(e, "ip-address")),
+            model=_text(e, "model"), version=_text(e, "sw-version"), connected=_text(e, "connected").lower() == "yes",
+            ha_state=_text(e, "ha/state").lower() or None, ha_peer_serial=peer if peer and _SERIAL.fullmatch(peer) else None))
     return out

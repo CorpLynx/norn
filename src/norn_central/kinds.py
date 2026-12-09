@@ -327,4 +327,6 @@ NOT_CARRIED: dict[str, str] = {
     "discover diff": "the Estate page shows the drift timeline in AD6; no job needed",
     "discover export": "prints YAML for a person to paste; Norn Central never edits the inventory (C12)",
     "discover clear": "deletes the estate file by hand on the CLI; not offered as a job",
+    "discover hostkeys list": "reads the pinned SSH host keys on the CLI host; not offered as a job",
+    "discover hostkeys forget": "clears a pinned host key after an out-of-band check by a person; never a job",
 }

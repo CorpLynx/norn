@@ -15,7 +15,7 @@ from norn.discovery import run as run_mod
 from norn.discovery.estate import Fact, Observed, SubjectResult
 from norn.discovery.estate_store import load_estate, run_lock
 from norn.discovery.run import run_discovery
-from norn.discovery.sources import ORDER, RunContext, default_sources, expand_only
+from norn.discovery.sources import ORDER, default_sources, expand_only
 from norn.errors import DeviceError, InventoryError
 from norn.inventory import load_inventory
 
@@ -69,7 +69,9 @@ def answered(subject, *facts, covers=("device",)):
 
 
 def stubs(**fakes):
-    table = default_sources()
+    """Every source replaced by one that asks nothing (the real ones would contact the lab or the network), then the
+    given fakes."""
+    table = {name: Fake(name, plan=()) for name in ORDER}
     table.update(fakes)
     return table
 
@@ -80,13 +82,10 @@ def audit_lines(tmp_path):
 
 
 # ---- sources ---------------------------------------------------------------------------------------------------------
-def test_stub_sources_exist_in_order_and_do_nothing(inv_path):
+def test_sources_exist_in_order():
     assert ORDER == ("panorama", "aws_accounts", "prisma", "panos", "cisco", "networks", "aws_appliances", "links")
     table = default_sources()
     assert list(table) == list(ORDER) and all(table[n].name == n for n in ORDER)
-    inv = load_inventory(inv_path, declared_only=True)
-    ctx = RunContext(inv, inv.discovery, None, "r", 0.0, None)  # type: ignore[arg-type]
-    assert all(s.plan(ctx) == [] and s.run(ctx) == [] for s in table.values())
 
 
 def test_only_groups():

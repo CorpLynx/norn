@@ -109,6 +109,17 @@ variable "spoke_account_ids" {
   }
 }
 
+variable "org_reader_role_arn" {
+  description = "Optional ARN of NornOrgReader in the management account (deploy/iam/org-reader-role.yaml). When set, the hub role may also assume exactly this role, for AWS account discovery."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.org_reader_role_arn == null || can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$", var.org_reader_role_arn))
+    error_message = "org_reader_role_arn must be an IAM role ARN."
+  }
+}
+
 variable "organization_id" {
   description = "AWS Organizations ID (o-...). When set, the hub role may only assume roles in that organization."
   type        = string

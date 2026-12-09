@@ -880,6 +880,39 @@ def discover_clear(ctx: Ctx, yes: bool) -> None:
     ctx.emit({"Estate": str(path), "Deleted": deleted})
 
 
+@discover.group("hostkeys")
+def discover_hostkeys() -> None:
+    """SSH host keys pinned by `discovery.cisco.host_keys: pin_on_first_use` (the `known_hosts` file next to the estate)."""
+
+
+@discover_hostkeys.command("list")
+@pass_ctx
+def discover_hostkeys_list(ctx: Ctx) -> None:
+    """Every pinned host key: address, key type and SHA256 fingerprint (never the key itself)."""
+    from norn.discovery import hostkeys
+
+    ctx.emit([{"Address": k.address, "KeyType": k.key_type, "Fingerprint": k.fingerprint}
+              for k in hostkeys.list_pinned()])
+
+
+@discover_hostkeys.command("forget")
+@click.argument("address", callback=_ip)
+@click.option("--yes", is_flag=True, help="Do not ask first.")
+@pass_ctx
+def discover_hostkeys_forget(ctx: Ctx, address: str, yes: bool) -> None:
+    """Clear the pinned key of one address, after you have verified out of band that its new key is genuine. The next
+    run pins whatever key the device then presents."""
+    from norn import audit
+    from norn.discovery import hostkeys
+
+    if not yes:
+        click.confirm(f"Forget the pinned SSH host key of {address}? The next discovery run pins whatever key it "
+                      "presents then.", abort=True, err=True)
+    with audit.mode("discover"):
+        forgotten = hostkeys.forget(address)
+    ctx.emit({"Address": address, "Forgotten": forgotten})
+
+
 # ===== cisco ====================================================================================
 @cli.group()
 def cisco() -> None:

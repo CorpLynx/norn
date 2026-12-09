@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Norn Central hub role. The pod runs as this role and may only assume NornReadOnly in other accounts.
+Description: Norn Central hub role. The pod runs as this role and may only assume NornReadOnly in other accounts, and NornOrgReader when its ARN is given.
 Parameters:
   RoleName:
     Type: String
@@ -26,12 +26,22 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional o-xxxxxxxx. When set, aws:ResourceOrgID limits assumable roles to the organization.
+  OrgReaderRoleArn:
+    Type: String
+    Default: ""
+    AllowedPattern: "^$|^arn:aws[a-z-]*:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_-]{1,64}$"
+    Description: >-
+      Optional. The NornOrgReader role in the management account (deploy/iam/org-reader-role.yaml), for AWS account
+      discovery (docs/autodiscovery-spec.md 6.1). When set, the hub may assume exactly this one role as well.
 Conditions:
   UsePodIdentity:
     Fn::Equals: [{Ref: TrustType}, PodIdentity]
   HasOrgId:
     Fn::Not:
       - Fn::Equals: [{Ref: OrganizationId}, ""]
+  HasOrgReader:
+    Fn::Not:
+      - Fn::Equals: [{Ref: OrgReaderRoleArn}, ""]
 Resources:
   HubRole:
     Type: AWS::IAM::Role
@@ -66,6 +76,16 @@ Resources:
                     - HasOrgId
                     - StringEquals: {"aws:ResourceOrgID": {Ref: OrganizationId}}
                     - Ref: AWS::NoValue
+        - Fn::If:
+            - HasOrgReader
+            - PolicyName: AssumeNornOrgReader
+              PolicyDocument:
+                Version: "2012-10-17"
+                Statement:
+                  - Effect: Allow
+                    Action: "sts:AssumeRole"
+                    Resource: {Ref: OrgReaderRoleArn}
+            - Ref: AWS::NoValue
 Outputs:
   HubRoleArn:
     Value: {"Fn::GetAtt": [HubRole, Arn]}

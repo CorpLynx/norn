@@ -24,12 +24,14 @@ from norn.models import Evidence, Flow, Hop, Outcome, Status
 from norn.netutil import DEFAULT_EPHEMERAL_PORT, protocol_number
 from norn.discovery.observe.aws import keep_fields
 from norn.discovery.view import Unusable, declared_only, found_status_and_details
-from norn.readonly import check_aws_operation, install_aws_base_guard, install_aws_guard
+from norn.readonly import (check_aws_operation, check_aws_org_operation, install_aws_base_guard,
+                           install_aws_guard, install_aws_org_guard)
 from norn.steps import AwsAt, DeviceAt, PrismaAt, StepResult, ipv6_unknown
 
 MAX_AWS_STEPS = 40  # route-lookup recursion guard for _route_from_subnet loops (NAT / GWLB / appliance re-entry)
 ASSUME_DURATION = 900  # seconds; the shortest STS allows. Expired sessions are re-assumed once.
 _SESSION_POLICY_NAME = "norn-readonly-policy.json"  # packaged in norn/data
+_ORG_POLICY_NAME = "norn-org-reader-policy.json"  # packaged in norn/data: the NornOrgReader session policy
 _SESSION_POLICY_MAX = 2048  # STS limit on the packed inline session policy (characters)
 
 
@@ -57,17 +59,17 @@ class AmbiguousEni(NornError):
     """Several ENIs own the same IP (overlapping address space across accounts/VPCs)."""
 
 
-def session_policy() -> str | None:
+def session_policy(name: str = _SESSION_POLICY_NAME) -> str | None:
     """The read-only IAM policy as a compact inline session policy. Fails closed: if it cannot be
     loaded or exceeds the STS limit, raise CredentialError (no AssumeRole without it) unless the env
     NORN_ALLOW_NO_SESSION_POLICY=1 is set, which warns and returns None."""
     try:
-        doc = json.dumps(json.loads(resources.files("norn.data").joinpath(_SESSION_POLICY_NAME).read_text()),
+        doc = json.dumps(json.loads(resources.files("norn.data").joinpath(name).read_text()),
                          separators=(",", ":"))
         problem = (f"session policy exceeds the {_SESSION_POLICY_MAX}-character STS limit"
                    if len(doc) > _SESSION_POLICY_MAX else "")
     except (OSError, ValueError, ModuleNotFoundError):
-        doc, problem = "", "session policy file norn/data/" + _SESSION_POLICY_NAME + " could not be loaded"
+        doc, problem = "", "session policy file norn/data/" + name + " could not be loaded"
     if not problem:
         return doc
     if os.environ.get("NORN_ALLOW_NO_SESSION_POLICY") == "1":
@@ -93,6 +95,7 @@ class AwsEnv:
         self.inv = inv
         self._sessions: dict[str, Any] = {}
         self._clients: dict[tuple[str, str, str], Any] = {}
+        self._org_sessions: dict[str, Any] = {}  # NornOrgReader sessions by role ARN (discovery, org_call)
         # find_eni searches accounts from a thread pool: without this, two threads could assume the same role twice.
         self._lock = threading.RLock()
         self._cache: dict[str, Any] = {}
@@ -110,7 +113,7 @@ class AwsEnv:
         A backend_override is owned by whoever installed it and is left alone. The env stays usable:
         sessions and clients are recreated on demand."""
         clients, self._clients = self._clients, {}
-        self._sessions = {}
+        self._sessions, self._org_sessions = {}, {}
         if self._backend is not None:
             return
         for c in clients.values():
@@ -174,6 +177,93 @@ class AwsEnv:
         if sess is not self.base:  # the base already has its own guard; the strict one would refuse its web identity
             install_aws_guard(sess)
         return sess
+
+    def _org_session(self, role_arn: str, external_id_env: str | None) -> Any:
+        """The NornOrgReader session (auto-discovery, decision C): AssumeRole from the base session with the packaged
+        org-reader policy as the inline session policy (fails closed, like session_policy()), and the Organizations
+        guard, which allows nothing else. Audited like _new_session; never the external id or the policy text."""
+        with self._lock:
+            if role_arn in self._org_sessions:
+                return self._org_sessions[role_arn]
+            params: dict[str, Any] = {"RoleArn": role_arn, "RoleSessionName": session_name(),
+                                      "DurationSeconds": ASSUME_DURATION}
+            policy = session_policy(_ORG_POLICY_NAME)
+            if policy:
+                params["Policy"] = policy
+            if external_id_env:
+                ext = os.environ.get(external_id_env)
+                if not ext:
+                    raise CredentialError(f"environment variable {external_id_env} (external id) is not set")
+                params["ExternalId"] = ext
+            request = "sts.AssumeRole " + json.dumps({
+                "RoleArn": role_arn, "RoleSessionName": params["RoleSessionName"], "DurationSeconds": ASSUME_DURATION,
+                "ExternalId": "set" if "ExternalId" in params else "none",
+                "Policy": "norn org-reader session policy" if policy else "none"})
+            try:
+                creds = self.base.client("sts", config=boto_config()).assume_role(**params)["Credentials"]
+            except ReadOnlyViolation as exc:
+                audit.refused(exc, "aws", "organizations", request)
+                raise
+            except Exception as exc:
+                audit.log("aws", "organizations", request, "error")
+                raise CredentialError(f"assume role {role_arn} failed: {exc}") from None
+            audit.log("aws", "organizations", request, "ok")
+            sess = install_aws_org_guard(self._boto3.Session(aws_access_key_id=creds["AccessKeyId"],
+                                                             aws_secret_access_key=creds["SecretAccessKey"],
+                                                             aws_session_token=creds["SessionToken"]))
+            self._org_sessions[role_arn] = sess
+            return sess
+
+    def org_call(self, role_arn: str, op: str, external_id_env: str | None = None, **params: Any) -> dict[str, Any]:
+        """One AWS Organizations read through the NornOrgReader role (`organizations:ListAccounts`, `DescribeOrganization`
+        only). Same path as call(): cache, deadline, guard, keep-list (cuts the e-mail addresses before the cache,
+        evidence or audit), then _record. Paginated operations are merged."""
+        key = json.dumps(["org", role_arn, op, params], sort_keys=True, default=str)
+        if key in self._cache:
+            return self._cache[key]
+        if self.deadline:
+            self.deadline.check()
+        management = role_arn.split(":")[4] if role_arn.count(":") >= 5 else "organizations"
+        try:
+            api_name = "".join(part.title() for part in op.split("_"))
+            if self._backend is not None:
+                check_aws_org_operation("organizations", api_name)
+                result = self._backend.call(management, "us-east-1", op, dict(params))
+            else:
+                result = self._org_boto_call(role_arn, external_id_env, op, params)
+            result = keep_fields("organizations", api_name, result)
+        except ReadOnlyViolation as exc:
+            audit.refused(exc, "aws", "organizations", f"organizations.{op}")
+            raise
+        except Exception:
+            audit.log("aws", "organizations", f"organizations.{op} {json.dumps(params, default=str)}", "error")
+            raise
+        return self._record(key, management, "us-east-1", "organizations", op, params, result)
+
+    def _org_boto_call(self, role_arn: str, external_id_env: str | None, op: str, params: dict[str, Any],
+                       _retry: bool = True) -> dict[str, Any]:
+        client = self._org_session(role_arn, external_id_env).client("organizations", region_name="us-east-1",
+                                                                     config=boto_config())
+        try:
+            if client.can_paginate(op):
+                result: dict[str, Any] = {}
+                for page in client.get_paginator(op).paginate(**params):
+                    for k, v in page.items():
+                        if isinstance(v, list):
+                            result.setdefault(k, []).extend(v)
+                        elif k != "ResponseMetadata":
+                            result.setdefault(k, v)
+            else:
+                result = getattr(client, op)(**params)
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+            if not (_retry and code in ("ExpiredToken", "ExpiredTokenException")):
+                raise
+            with self._lock:
+                self._org_sessions.pop(role_arn, None)
+            return self._org_boto_call(role_arn, external_id_env, op, params, _retry=False)
+        result.pop("ResponseMetadata", None)
+        return result
 
     def client(self, account_id: str, region: str, service: str = "ec2") -> Any:
         key = (account_id, region, service)

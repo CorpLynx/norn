@@ -35,6 +35,11 @@ def rid(prefix: str, name: str, n: int = 17) -> str:
 CISCO: dict[str, dict[str, Any]] = {
     "core-rtr1": {
         "hostname": "CORE-RTR1", "model": "C8300-1N1S-6T", "version": "17.12.4", "mgmt": "10.255.0.1",
+        "serial": "FDO2231A0BC",  # `show version` Processor board ID / `show inventory` (discovery identity)
+        "cdp": [{"name": "DIST-RTR2.acme.example", "ip": "10.255.0.2", "platform": "cisco C8300-1N1S-6T",
+                 "local": "GigabitEthernet1", "remote": "GigabitEthernet5", "caps": "Router"}],
+        "lldp": [{"name": "lab-switch", "ip": "192.168.77.5", "local": "GigabitEthernet3", "remote": "Gi0/24",
+                  "caps": "B,R"}],  # outside discovery.scope.login_prefixes: a candidate, never contacted
         "interfaces": [
             {"name": "GigabitEthernet1", "ip": "10.0.0.1/30", "desc": "to fw-dc1 ethernet1/1"},
             {"name": "GigabitEthernet2", "ip": "10.1.10.1/24", "desc": "USERS vlan 10", "acl_in": "USERS-IN"},
@@ -62,6 +67,25 @@ CISCO: dict[str, dict[str, Any]] = {
             "SERVERS-OUT": ["10 permit tcp 10.1.0.0 0.0.255.255 host 10.1.20.10 eq 445",
                             "20 deny tcp any host 10.1.20.10 eq 445 log", "30 permit ip any any"],
         },
+    },
+    # Learned by discovery (a CDP neighbour of core-rtr1); not in INVENTORY, and no preset goes through it.
+    "dist-rtr2": {
+        "hostname": "DIST-RTR2", "model": "C8300-1N1S-6T", "version": "17.12.4", "mgmt": "10.255.0.2",
+        "serial": "FDO2231A0CD",
+        "cdp": [{"name": "CORE-RTR1.acme.example", "ip": "10.255.0.1", "platform": "cisco C8300-1N1S-6T",
+                 "local": "GigabitEthernet5", "remote": "GigabitEthernet1", "caps": "Router"}],
+        "lldp": [],
+        "hsrp": [{"interface": "GigabitEthernet2", "group": 10, "priority": 110, "state": "Active",
+                  "virtual_ip": "10.2.10.254"}],
+        "interfaces": [
+            {"name": "GigabitEthernet2", "ip": "10.2.10.2/24", "desc": "DIST users"},
+            {"name": "GigabitEthernet3", "ip": "10.2.20.2/24", "desc": "DIST servers"},
+            {"name": "GigabitEthernet5", "ip": "10.0.9.2/30", "desc": "to core-rtr1 GigabitEthernet1"},
+            {"name": "Loopback0", "ip": "10.255.0.2/32", "desc": "router-id"},
+        ],
+        "routes": [("0.0.0.0/0", "10.0.9.1", "GigabitEthernet5", "static")],
+        "arp": {},
+        "acls": {},
     },
 }
 
@@ -200,8 +224,10 @@ SCM = {
     },
     # Topology crawler (deployment/network config). The IKE gateways carry a sentinel pre-shared key: the SCM
     # keep-list must drop it before anything is cached, logged or shown.
-    "service_connections": [{"name": "SC-US-East", "ipsec_tunnel": "tun-sc-us-east", "region": "us-east-1"}],
-    "remote_networks": [{"name": "branch-12", "ipsec_tunnel": "tun-branch-12", "region": "us-east-1"}],
+    "service_connections": [{"name": "SC-US-East", "ipsec_tunnel": "tun-sc-us-east", "region": "us-east-1",
+                             "subnets": ["10.0.0.0/8"]}],
+    "remote_networks": [{"name": "branch-12", "ipsec_tunnel": "tun-branch-12", "region": "us-east-1",
+                        "subnets": ["10.50.12.0/24"]}],
     "ipsec_tunnels": [{"name": "tun-sc-us-east", "auto_key": {"ike_gateway": [{"name": "ike-sc-us-east"}],
                                                              "ipsec_crypto_profile": "default"}},
                       {"name": "tun-branch-12", "auto_key": {"ike_gateway": [{"name": "ike-branch-12"}]}}],
@@ -777,6 +803,9 @@ def install() -> Any:
 
     audit.mark_demo()
     CiscoClient.connection_override = sim_cisco.connect
+    from norn.discovery import hostkeys
+
+    hostkeys.probe_override = sim_cisco.probe_host_key
     XmlApi.session_override = sim_panos.session
     ScmClient.transport_override = sim_scm.get
     AwsEnv.backend_override = sim_aws.backend
@@ -794,6 +823,8 @@ def discovered_addresses() -> dict[str, dict[str, str]]:
     """What `norn inventory discover` would learn from the lab's devices."""
     out: dict[str, dict[str, str]] = {}
     for name, dev in CISCO.items():
+        if f"name: {name}\n" not in INVENTORY:
+            continue  # learned by discovery (dist-rtr2), not declared: the address cache only names inventory devices
         for intf in dev["interfaces"]:
             out[intf["ip"].split("/")[0]] = {"device": name, "interface": intf["name"]}
     for name, dev in PANOS.items():

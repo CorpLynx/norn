@@ -35,6 +35,16 @@ data "aws_iam_policy_document" "hub_permissions" {
       }
     }
   }
+
+  # AWS account discovery (docs/autodiscovery-spec.md 6.1): exactly the one NornOrgReader role, when it is given.
+  dynamic "statement" {
+    for_each = var.org_reader_role_arn == null ? [] : [var.org_reader_role_arn]
+    content {
+      sid       = "AssumeNornOrgReader"
+      actions   = ["sts:AssumeRole"]
+      resources = [statement.value]
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "hub" {

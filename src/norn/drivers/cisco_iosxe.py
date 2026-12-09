@@ -136,6 +136,7 @@ class CiscoClient:
             secret = env_value(self.device.secret_env, required=False)
             if secret:
                 params["secret"] = secret
+            params.update(self._host_key_params())
             try:
                 self._conn = ConnectHandler(**params)
                 # Netmiko sends these itself during login, outside check_cisco_command; session settings only.
@@ -151,6 +152,11 @@ class CiscoClient:
             except SSHException as exc:  # host key checks (ssh_strict) surface here, not as Netmiko errors
                 raise DeviceError(self._ssh_error(exc)) from None
         return self._conn
+
+    def _host_key_params(self) -> dict[str, Any]:
+        """Extra Netmiko host-key options. None for traces; discovery's client adds its pinned-key file
+        (discovery/sources/cisco.py). Never a way to turn host-key checking off."""
+        return {}
 
     def _ssh_error(self, exc: Exception) -> str:
         from paramiko.ssh_exception import BadHostKeyException

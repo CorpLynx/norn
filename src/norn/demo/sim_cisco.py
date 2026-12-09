@@ -82,6 +82,11 @@ class SimConnection:
             (r"show ip inspect interfaces", lambda: self._inspect()),
             (r"show ip nat translations", lambda: "! simulated sensitive output (never reachable through the norn guard)\n"),
             (r"show version", lambda: self._version()),
+            (r"show inventory", lambda: self._inventory()),
+            (r"show standby brief", lambda: self._standby()),
+            (r"show vrrp brief", lambda: ""),
+            (r"show cdp neighbors detail", lambda: self._cdp()),
+            (r"show lldp neighbors detail", lambda: self._lldp()),
             (r"show (?:running-config|startup-config|derived-config)", lambda: self._running()),
             (r"show (?:tech-support|archive|logging|snmp user|crypto pki certificates|aaa servers)",
              lambda: "! simulated sensitive output (never reachable through the norn guard)\n"),
@@ -323,7 +328,51 @@ class SimConnection:
         return (f"Cisco IOS XE Software, Version {d['version']}\nCisco IOS Software [Dublin], Virtual XE Software, "
                 f"Version {d['version']}, RELEASE SOFTWARE (fc2)\n\n{d['hostname']} uptime is 41 weeks, 2 days, 7 hours\n"
                 f"cisco {d['model']} (1RU) processor with 3755424K/6147K bytes of memory.\n"
+                f"Processor board ID {d['serial']}\n"
                 "Configuration register is 0x2102\n\n(simulated device: norn demo lab)\n")
+
+    # ---- auto-discovery (G1-G5) ----------------------------------------------------------------
+    def _inventory(self) -> str:
+        d = self.dev
+        return (f'NAME: "Chassis", DESCR: "Cisco {d["model"]} Chassis"\n'
+                f"PID: {d['model']:<18}, VID: V01  , SN: {d['serial']}\n\n"
+                f'NAME: "module 0", DESCR: "Cisco {d["model"]} Built-In NIM controller"\n'
+                "PID: C8300-1N1S-6T     , VID: V01  , SN: FOC00000000\n")
+
+    def _standby(self) -> str:
+        rows = self.dev.get("hsrp") or []
+        if not rows:
+            return ""
+        out = ["                     P indicates configured to preempt.", "                     |",
+               "Interface   Grp  Pri P State   Active          Standby         Virtual IP"]
+        for r in rows:
+            out.append(f"{r['interface'][:2] + r['interface'][-1]:<11} {r['group']:<4} {r['priority']:<3} P "
+                       f"{r['state']:<7} local           unknown         {r['virtual_ip']}")
+        return "\n".join(out) + "\n"
+
+    def _cdp(self) -> str:
+        out = []
+        for n in self.dev.get("cdp") or []:
+            out += ["-------------------------", f"Device ID: {n['name']}", "Entry address(es): ",
+                    f"  IP address: {n['ip']}", f"Platform: {n['platform']},  Capabilities: {n['caps']} IGMP ",
+                    f"Interface: {n['local']},  Port ID (outgoing port): {n['remote']}", "Holdtime : 148 sec", "",
+                    "Version :", "Cisco IOS XE Software (simulated)", "", "advertisement version: 2",
+                    "Management address(es):", f"  IP address: {n['ip']}", ""]
+        return "\n".join(out) + "\n"
+
+    def _lldp(self) -> str:
+        rows = self.dev.get("lldp") or []
+        if not rows:
+            return "% LLDP is not enabled\n"
+        out = []
+        for n in rows:
+            out += ["------------------------------------------------", f"Local Intf: {n['local']}",
+                    "Chassis id: 0050.56a1.0a19", f"Port id: {n['remote']}", "Port Description: uplink",
+                    f"System Name: {n['name']}", "", "System Description: ", "Simulated switch", "",
+                    "Time remaining: 110 seconds", f"System Capabilities: {n['caps']}",
+                    f"Enabled Capabilities: {n['caps']}", "Management Addresses:", f"    IP: {n['ip']}",
+                    "Auto Negotiation - not supported", ""]
+        return "\n".join(out) + f"\nTotal entries displayed: {len(rows)}\n"
 
     def _descriptions(self) -> str:
         lines = ["Interface                      Status         Protocol Description"]
@@ -364,6 +413,21 @@ class SimConnection:
 def connect(device: Any) -> SimConnection:
     from norn.errors import DeviceError
 
-    if device.name not in CISCO:
+    name = device.name
+    if name not in CISCO:  # discovery logs in by address, with a throwaway Device named after it
+        name = next((n for n, d in CISCO.items() if d["mgmt"] == getattr(device, "host", None)), name)
+    if name not in CISCO:
         raise DeviceError(f"{device.name}: not part of the demo lab")
-    return SimConnection(device.name)
+    return SimConnection(name)
+
+
+def probe_host_key(address: str, port: int = 22) -> tuple[str, str, str]:
+    """The `hostkeys.probe_override` seam: a deterministic ed25519-shaped key per address (not a usable key)."""
+    import base64
+    import hashlib
+    import struct
+
+    raw = hashlib.sha256(f"norn-demo-hostkey:{address}".encode()).digest()
+    blob = struct.pack(">I", 11) + b"ssh-ed25519" + struct.pack(">I", 32) + raw
+    return ("ssh-ed25519", base64.b64encode(blob).decode(),
+            "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("="))
