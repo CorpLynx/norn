@@ -25,6 +25,7 @@ shared team server (Norn Central). A simulated network, the demo lab, lets all o
 | 6 | [web-ui.md](web-ui.md) | `norn serve`, the page, path maps, the AWS map and topology |
 | 7 | [routes.md](routes.md) | `norn routes`: every route table read once, searched and compared offline |
 | 8 | [discovery.md](discovery.md) | How links between devices are learned rather than written by hand |
+| 8a | [autodiscovery.md](autodiscovery.md) | How Norn learns every component (devices, accounts, networks, links) into an estate, and merges it with the inventory (D29) |
 | 9 | [central.md](central.md) | Norn Central: the multi-user server, sign-in, roles, jobs, schedules |
 | 10 | [deployment.md](deployment.md) | The container, Kubernetes manifests, IAM and Terraform for EKS |
 
@@ -42,7 +43,7 @@ src/norn/            the tracer
   demo/                the simulated lab                              -> demo-lab.md
   web/, viz/           `norn serve` and path maps                     -> web-ui.md
   routes/              `norn routes`                                  -> routes.md
-  discovery/           learned topology                               -> discovery.md
+  discovery/           learned topology and the estate                -> discovery.md, autodiscovery.md
 src/norn_central/    the shared server                                -> central.md
 deploy/              image, Kubernetes, IAM, Terraform                -> deployment.md
 tests/               about 1,750 tests; they run against the demo lab -> testing.md

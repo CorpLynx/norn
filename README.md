@@ -346,6 +346,60 @@ pass `--with-evidence`; such an HTML map shows a "contains device output: do not
 Set `site:` on devices in the inventory to split on-prem into named boxes such as `DC1` or
 `Branch-12`. The default is `On-prem`.
 
+## Auto-discovery: `norn discover`
+
+Instead of listing every device, account, network and tunnel in `inventory.yaml`, give Norn seeds and a scope and let
+it learn the rest (decision D29, `docs/autodiscovery-spec.md`):
+
+```yaml
+panorama: {host: panorama1.mgmt.example.com, api_key_env: NORN_PANORAMA_API_KEY}
+discovery:
+  scope:
+    login_prefixes: [10.255.0.0/16]      # the only addresses Norn may SSH to without Panorama or AWS naming them
+  cisco: {seeds: [10.255.0.1], host_keys: pin_on_first_use}
+  aws:
+    base_account_id: "111111111111"
+    organization_role_arn: arn:aws:iam::999999999999:role/NornOrgReader   # optional
+    network_accounts: ["111111111111"]
+    external_id_env: NORN_AWS_EXTERNAL_ID
+  prisma: true
+  schedule: 6h                           # Norn Central runs it on this schedule
+```
+
+```bash
+norn discover run --dry-run      # every subject and request it would send; sends nothing
+norn discover run                # ask Panorama, AWS, SCM and the in-scope routers; save the estate
+norn discover show --entity devices
+norn discover diff               # what changed since the last run; items that need a person first
+norn discover export             # the effective inventory as YAML, to read or pin entries (never written for you)
+norn discover hostkeys list      # SSH host keys pinned on first use
+norn trace run ... --declared-only   # ignore everything learned
+```
+
+**What it learns:**
+- firewalls from Panorama (HA pairs as one device), and their interfaces and routing engine;
+- AWS accounts from Organizations, or from the owners of Transit Gateway attachments, with the regions that have VPCs;
+- firewalls and routers running in AWS: their instance, when two of their addresses match it;
+- GWLB endpoints;
+- Cisco routers, from the seeds and their CDP/LLDP neighbours, logging in only inside `login_prefixes`;
+- the gateway of each on-prem subnet;
+- Prisma service connections and remote networks;
+- tunnels and Direct Connect links, learned only when both ends agree.
+
+**What you still declare:**
+- credentials (environment variable names);
+- Panorama;
+- the Mobile Users pools;
+- internet exits.
+
+Anything you declare wins over what is learned. A disagreement is reported, never applied.
+
+**New permissions:**
+- `ec2:DescribeRegions` and three Direct Connect read calls, added to `iam/norn-readonly-policy.json` and the StackSet;
+- for account listing, the separate `NornOrgReader` role in the management account
+  (`deploy/iam/org-reader-role.yaml`), which can call `organizations:ListAccounts` and `DescribeOrganization` and
+  nothing else.
+
 ## Route tables: `norn routes`
 
 `trace run` follows one flow and asks each device whether it is allowed. `norn routes` answers a different

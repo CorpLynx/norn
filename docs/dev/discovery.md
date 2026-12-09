@@ -17,6 +17,9 @@ From discovery-spec.md section 3; a change that breaks one is rejected:
 - Every request goes through a client that applies the read-only guards, the deadline and the audit log (audit mode
   `crawl`), plus a narrower discovery allowlist on top.
 - It contacts only what the inventory names. A neighbour it hears about is recorded as a candidate, never contacted.
+  (`norn topology crawl` still keeps this rule. Under D29, `norn discover run` runs the same crawl over the run's
+  inventory, which includes devices Panorama, AWS or the in-scope Cisco walk named: see
+  [autodiscovery.md](autodiscovery.md).)
 - A link is `learned` only when two observations from different sources agree on both ends. One source is `inferred`
   and never forwards a trace.
 - A declared link always wins. Disagreement is reported, never applied.

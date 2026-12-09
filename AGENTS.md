@@ -219,7 +219,10 @@ src/norn/
   aws_read.py       the AWS Describe reads the web map and `norn routes` share (one reader, D25); instances cut to D22 fields
   discovery/        learned links (D18, docs/discovery-spec.md): model, policy (`topology:`), store (topology.json), join,
                     merge, view (engine hook), plan (--dry-run), observe/ parsers + secret keep-lists, clients (discovery
-                    allowlists + per-device budget), crawl (`norn topology crawl`)
+                    allowlists + per-device budget), crawl (`norn topology crawl`); auto-discovery (D29,
+                    docs/dev/autodiscovery.md): estate + estate_store (facts, states, drift), effective (declared +
+                    learned -> Inventory), run (`norn discover run`), sources/ (one per platform), hostkeys (pin on
+                    first use)
   credentials.py    env-var lookup
   drivers/
     cisco_iosxe.py  Netmiko client + per-hop evaluation (CEF, route, ACLs, ARP)
