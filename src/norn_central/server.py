@@ -218,6 +218,9 @@ def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
                 return
             if not self._header_checks(method):
                 return
+            if path == "/favicon.ico" and method == "GET":   # browsers ask on every page; answer, quietly
+                self._send(204, b"", "image/x-icon")
+                return
             found = None
             for route in routes:
                 m = route.pattern.match(path)

@@ -230,3 +230,9 @@ def test_pages_and_bootstrap_carry_central_data(srv):
     assert status == 200 and boot["central"]["user"]["name"] == "bob" and boot["history"] == []
     assert boot["central"]["demo"] is True and boot["central"]["sign_out"] is None
     assert srv.get("/api/bootstrap")[0] == 401  # data always needs a user
+
+
+def test_favicon_is_an_empty_answer_not_a_404(srv):
+    status, headers, _ = srv.get("/favicon.ico")
+    assert status == 204 and headers.getheader("Content-Security-Policy")
+    assert srv.get("/favicon.ico", headers={"Host": "elsewhere.example"})[0] == 400   # Host is still checked

@@ -498,9 +498,13 @@ class CentralApp:
         out = []
         for s in self.cfg.schedules:
             st = self.store.schedule_state(s.name)
+            status = st.get("status")
+            if status == "started" and st.get("last_job"):   # the scheduler writes "started"; show how its job ended
+                job = self.store.get_job(st["last_job"])
+                status = job.state if job is not None else status
             out.append({"name": s.name, "kind": s.kind, "at": s.at, "every": s.every,
                         "enabled": s.enabled and self._schedule_enabled(s), "last_run": st.get("last_run"),
-                        "last_job": st.get("last_job"), "status": st.get("status")})
+                        "last_job": st.get("last_job"), "status": status})
         return out
 
     def run_schedule(self, name: str) -> Any:

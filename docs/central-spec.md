@@ -592,9 +592,15 @@ Where the build differs from the text above. Each was a choice the text left ope
   An `on_done` hook that raises turns the job to failed ("post-processing failed"). The store's purge leaves job
   directories for the server to delete.
 - **Norn page (W2):** central mode is all behind `bootstrap.central`. Share and the path map download sit in the
-  left rail. The page keeps Norn's CSP, which allows inline script (`script-src 'unsafe-inline'`): with several
-  users seeing each other's shared traces, one missed `esc()` would be cross-user script injection. To do: pin the
-  inline script by its sha256 in `PAGE_CSP`.
+  left rail. The page sends the `#as=` demo user on its first bootstrap call (Central's dev mode refuses a call
+  without one; other servers ignore the header) and drops it unless bootstrap says demo. `PAGE_CSP` allows only the
+  page's own inline script, by its sha256 computed from `app.html` at import: several users see each other's
+  shared traces, so a missed `esc()` must not be able to run script. Inline handlers and `javascript:` URLs are
+  refused by a test, since a hash covers neither.
+- **Server (W7):** in dev mode, pages and static files are served without a user (a browser navigation cannot send
+  the header); every `/api` call needs one. `/healthz` skips the Host check for the pod's exec probe;
+  `/favicon.ico` is an empty 204. Schedules report the state of their last job, not the scheduler's "started".
+  Snapshots live in `routes/<job_id>/captures/` with `page.html` beside them.
 - **Central pages (W8):** "Run again" carries the kind and parameters in the URL hash (no storage). Failed and
   timed-out jobs use the warn colour, as the design guide says.
 - **Deployment (W6, W9):** the image build uses `deploy/Dockerfile.dockerignore`, so only `src/` and the package

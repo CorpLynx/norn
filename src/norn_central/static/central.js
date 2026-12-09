@@ -264,14 +264,17 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
     const loadSched = guard(async () => {
       const s = await api("/api/admin/schedules");
       const rows = Array.isArray(s) ? s : Object.entries(s).map(([name, v]) => ({ name, ...(isObj(v) ? v : { value: v }) }));
-      setHtml($("#sched"), rows.length ? `<table><thead><tr>${Object.keys(rows[0]).map((c) => `<th>${esc(c)}</th>`).join("")}<th></th></tr></thead><tbody>${rows.map((r) => `<tr>${Object.keys(rows[0]).map((c) => `<td>${cellHtml(r[c])}</td>`).join("")}<td><button data-run="${esc(r.name)}">Run now</button></td></tr>`).join("")}</tbody></table>` : '<p class="muted">No schedules.</p>');
+      const when = (r) => (r.at ? `daily ${r.at} UTC` : r.every ? `every ${r.every}` : "-");
+      setHtml($("#sched"), rows.length ? `<table><thead><tr><th>Name</th><th>Job</th><th>When</th><th>Enabled</th><th>Last run</th><th>Status</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.kind)}</td><td>${esc(when(r))}</td><td>${esc(r.enabled ? "yes" : "no")}</td><td>${esc(fmtTime(r.last_run))}</td><td>${r.status ? (DONE.includes(r.status) || r.status === "running" || r.status === "queued" ? stateChip(r.status) : esc(r.status)) : "-"}</td><td><button data-run="${esc(r.name)}">Run now</button></td></tr>`).join("")}</tbody></table>` : '<p class="muted">No schedules.</p>');
     });
     const loadAudit = guard(async () => {
       const q = new URLSearchParams({ limit: "200" });
       if ($("#aactor").value.trim()) q.set("actor", $("#aactor").value.trim());
       if ($("#astatus").value.trim()) q.set("status", $("#astatus").value.trim());
       const a = await api(`/api/admin/audit?${q}`);
-      setHtml($("#aout"), resultHtml(Array.isArray(a) ? a : a.records || []));
+      const recs = Array.isArray(a) ? a : a.records || [];
+      // fixed columns: the records' other fields (pid, mode, ids) are in the audit file for whoever needs them
+      setHtml($("#aout"), recs.length ? `<table class="audit"><thead><tr><th>Time</th><th>Actor</th><th>Role</th><th>Kind</th><th>Device</th><th>Request</th><th>Status</th></tr></thead><tbody>${recs.map((r) => `<tr><td>${esc(fmtTime(r.ts))}</td><td>${esc(r.actor || "-")}</td><td>${esc(r.role || "-")}</td><td>${esc(r.kind || "-")}</td><td>${esc(r.device || "-")}</td><td class="req">${esc([r.request, r.item, r.id].filter(Boolean).join(" "))}</td><td>${esc(r.status || "-")}</td></tr>`).join("")}</tbody></table>` : '<p class="muted">No records.</p>');
     });
     main.addEventListener("click", guard(async (ev) => {
       const t = ev.target;

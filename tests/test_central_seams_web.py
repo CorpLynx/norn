@@ -33,8 +33,17 @@ def test_without_on_trace_nothing_changes():
     assert entry["id"] in app.history
 
 
-def test_csp_still_allows_the_inline_script_without_a_hash():
-    assert "unsafe-inline" in server.PAGE_CSP and "sha256" not in server.PAGE_CSP
+def test_csp_allows_only_the_page_script():
+    """Several people see each other's shared traces: script runs only if it is the page's own, byte for byte."""
+    import base64
+    import hashlib
+
+    page = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
+    script = re.search(r"<script>(.*?)</script>", page, re.S).group(1)
+    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
+    script_src = server.PAGE_CSP.split("script-src ")[1].split(";")[0]
+    assert script_src == f"'sha256-{digest}'"
+    assert not re.search(r"<[^>]+\son[a-z]+\s*=", page, re.I) and "javascript:" not in page  # hashes cover neither
 
 
 def test_page_has_no_storage_or_external_urls():

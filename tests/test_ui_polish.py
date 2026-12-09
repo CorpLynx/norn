@@ -141,7 +141,7 @@ def test_no_external_urls_or_storage(src_name, offline):
 
 
 def test_page_csp_unchanged():
-    assert server.PAGE_CSP == ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
+    assert re.sub(r"'sha256-[A-Za-z0-9+/]+=*'", "<hash>", server.PAGE_CSP) == ("default-src 'none'; script-src <hash>; style-src 'unsafe-inline'; connect-src 'self'; "
                                "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 

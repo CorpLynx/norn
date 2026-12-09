@@ -272,7 +272,7 @@ def test_schedules_list_and_run_now(srv):
     done = wait_job(srv, "bob", job["id"])  # scheduled jobs are shared with everyone
     assert done["state"] == "done"
     state = {r["name"]: r for r in srv.get("/api/admin/schedules", "root")[2]}["routes"]
-    assert state["last_job"] == job["id"]
+    assert state["last_job"] == job["id"] and state["status"] == "done"   # how the job ended, not "started"
 
 
 def test_admin_audit_and_config(srv):

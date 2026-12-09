@@ -21,6 +21,8 @@ Security model (it can drive read-only queries against real devices):
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -430,13 +432,23 @@ class BadRequest(Exception):
 
 
 # ==== HTTP =======================================================================================
-PAGE_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
-            "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+def _script_source(page: str) -> str:
+    """The page's one inline script as a CSP hash. Norn Central shows this page to several people, so a missed esc()
+    must not be able to run script of its own: only this exact script may run."""
+    scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+    if len(scripts) != 1:
+        raise RuntimeError(f"app.html must have exactly one inline script, found {len(scripts)}")
+    return "'sha256-" + base64.b64encode(hashlib.sha256(scripts[0].encode("utf-8")).digest()).decode("ascii") + "'"
+
+
+PAGE = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
+PAGE_CSP = ("default-src 'none'; script-src " + _script_source(PAGE) + "; style-src 'unsafe-inline'; "
+            "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 def make_handler(app: App, port: int, verbose: bool) -> type[BaseHTTPRequestHandler]:
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-    page = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
+    page = PAGE
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "norn"

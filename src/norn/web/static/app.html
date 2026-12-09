@@ -1593,9 +1593,12 @@ $("#c-map").onclick = async () => {   // fetch (not a link) so the identity head
 };
 function fatal(msg){ document.body.innerHTML = `<div class="fatal" role="alert"><b>Norn could not start.</b><p>${esc(msg)}</p></div>`; }
 async function startup(){
-  try { await loadBoot();
-    const as = HASH.get("as");   // dev mode only: #as=<name> picks the demo user; ignored everywhere else
-    if (as && S.boot.central && S.boot.central.demo) { DEV.user = as; await loadBoot(); }
+  try {
+    // #as=<name> picks the demo user. Central's dev mode needs it on the first call; every other server ignores
+    // the header, and the page stops sending it unless bootstrap says this is a demo.
+    DEV.user = HASH.get("as") || null;
+    await loadBoot();
+    if (!(S.boot.central && S.boot.central.demo)) DEV.user = null;
   } catch (e) { fatal(e.message); return; }
   renderLeft(); renderTopology(); renderPane(); applyCentral(); refreshHistory(); syncProto();
   if ((S.topo.notes || []).length) toast(`The AWS map could not read ${S.topo.notes.length} thing${S.topo.notes.length > 1 ? "s" : ""}; the account node says what.`);
