@@ -12,7 +12,7 @@ and where to look next. Detail lives in `docs/`:
 | `docs/discovery-spec.md` | building the topology crawler (`norn topology ...`); rationale is in `docs/topology-discovery-design.md` |
 | `docs/design-guide.md` | changing the web UI: colour, type, layout, components, motion (the UI is branded "Norn") |
 | `docs/routes-spec.md` | changing `norn routes` (every route table, searched offline); D25 records what was decided |
-| `docs/central-spec.md` | changing Norn Central (`src/norn_central/`, `deploy/`): the shared multi-user Norn; D27, rules C1-C12 below |
+| `docs/central-spec.md` | changing Norn Central (`src/norn_central/`, `deploy/`): the shared multi-user Norn; D27, rules C1-C13 below; password sign-in in section 16, Entra SAML plan in `docs/central-saml-plan.md` |
 | `README.md` | user-facing install, configuration and command reference |
 
 ## Intent
@@ -137,11 +137,14 @@ and `--query` (JMESPath) accepted anywhere on the line.
 Norn Central is a second program: one Norn shared by a team behind single sign-on. Every rule above holds for it, and
 rule 7 is replaced there by these:
 - C1. No device request path of its own: devices only through Norn (`App` in-process, or a `norn` subprocess).
-- C2. One way in: a verified signed token on every request but `/healthz`; dev sign-in only with `--demo` on loopback;
-  plain identity headers are never trusted.
-- C3. Bind 127.0.0.1 only, no `--host`; the oauth2-proxy sidecar is the only route from outside the pod.
+- C2. One way in: a verified signed token, or in `local` mode a valid session cookie, on every request but
+  `/healthz` and the sign-in pages (`/login`, `/logout`, `/api/login`, static files); dev sign-in only with `--demo`
+  on loopback; plain identity headers are never trusted.
+- C3. Bind 127.0.0.1 only, no `--host`; the oauth2-proxy sidecar is the only route from outside the pod. The one
+  exception: `listen: 0.0.0.0` in `local` mode, where Norn Central checks passwords itself and the NetworkPolicy
+  admits only the VPC.
 - C4. Host, Origin, `X-Norn-Client`, JSON-only 64 KiB bodies in 10 s; no CORS; strict CSP on everything.
-- C5. Roles only from the token; deny by default; no default admin.
+- C5. Roles only from the token or from `users.yaml` (local mode); deny by default; no default admin.
 - C6. Traces and jobs are the owner's unless shared; admin reads of private items are audited.
 - C7. Jobs run `norn` with argv from fixed templates and validated values: never a shell, a user flag or a user path;
   environment from an allowlist.
@@ -151,6 +154,8 @@ rule 7 is replaced there by these:
   and no browser storage.
 - C11. Per-user and total limits, device slots (`norn.limits`); 429 with `Retry-After`.
 - C12. Inventory and credentials are never edited through Norn Central.
+- C13. Passwords exist only as scrypt hashes in `users.yaml` (a Secret): never in config, argv, the environment,
+  logs, audit or errors; no default users; failed sign-ins get one answer whatever the reason (spec section 16).
 
 ## Status (as of 2026-11-08)
 

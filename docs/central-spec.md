@@ -610,3 +610,133 @@ Where the build differs from the text above. Each was a choice the text left ope
   only); the hub role refuses to exist without at least one spoke account; `public_access_cidrs` refuses
   `0.0.0.0/0`; Pod Identity session tags are off, so spoke trusts need no `sts:TagSession`.
 
+
+## 16. Sign-in with name and password (`auth.mode: local`, proof of concept)
+
+Status: approved for the proof of concept (2026-12-09, D28). Entra sign-in comes later, by SAML
+(`docs/central-saml-plan.md`), on the same session layer built here. `proxy-oidc` and `dev` stay as they are.
+
+### 16.1 What changes
+
+| | `proxy-oidc` | `local` |
+|---|---|---|
+| Who checks the password | Entra, through the oauth2-proxy sidecar | Norn Central |
+| Proof on each request | signed ID token (bearer) | session cookie `norn_session` |
+| Users and roles | Entra app roles | `users.yaml` (a Kubernetes Secret) |
+| Listens on | 127.0.0.1 (sidecar in front) | `listen` (default 127.0.0.1; `0.0.0.0` in the pod, ALB in front) |
+
+### 16.2 Configuration
+
+```yaml
+public_url: https://norn.example.internal      # http://127.0.0.1:<port> is allowed in local mode only with listen 127.0.0.1
+listen: 0.0.0.0                                # local mode only; anything else must be 127.0.0.1
+trusted_proxies: [10.60.0.0/16]                # the ALB's subnets: only their X-Forwarded-For is believed
+auth:
+  mode: local
+  users_file: /etc/norn-central/users/users.yaml   # a Secret mounted as a directory
+  session_hours: 12                            # absolute lifetime, 1..24
+  idle_minutes: 60                             # 5..480
+```
+
+`users.yaml`:
+
+```yaml
+users:
+  - name: alice            # [a-z][a-z0-9._-]{1,63}, unique
+    display: Alice Example # optional, 1..80 printable
+    role: operator         # viewer | operator | admin
+    password: "scrypt$32768$8$1$<salt b64>$<hash b64>"
+```
+
+Startup checks (added to `check-config`, any failure exits 1): the file exists and is a regular file,
+is not a symlink that leaves its own directory (Kubernetes mounts a Secret's files as symlinks into `..data/`, so
+the target is resolved and checked), and is not readable by others (`mode & 0o007 == 0`; group-readable is allowed for the Secret's `fsGroup`); every
+entry is valid, names are unique, there is at least one admin, and every hash parses with
+`n >= 2**15`, `r >= 8`, `p >= 1`, a 16-byte or longer salt and a 32-byte hash. `listen` other than 127.0.0.1 in a mode
+other than `local` is refused. There are no default users and no default password.
+
+The file is read again when its resolved path or mtime changes (checked at most every 30 s, on a request), so a changed Secret takes
+effect without a restart. A user removed, or whose role changed, loses their sessions at their next request.
+
+### 16.3 Passwords
+
+- `norn-central hash-password` prompts twice without echo (`getpass`), refuses fewer than 12 characters, and prints
+  one hash line. It never takes a password as an argument or from the environment; with stdin not a TTY it reads one
+  line from stdin (for scripting).
+- Hash: `hashlib.scrypt(password, salt=16 random bytes, n=2**15, r=8, p=1, maxmem=64 MiB, dklen=32)`, compared with
+  `hmac.compare_digest`. An unknown name is checked against a fixed dummy hash, so the answer takes the same time.
+- At most 4 password checks run at once (a semaphore; others wait up to 5 s, then 429): scrypt uses 32 MiB each.
+- Passwords, hashes and cookie values are never logged, audited, echoed or put in an error.
+
+### 16.4 Sessions (`norn_central/sessions.py`, shared with SAML later)
+
+- Token: `secrets.token_urlsafe(32)`. The store keeps only `sha256(token)` hex. A new token on every sign-in.
+- Table `sessions(id TEXT PRIMARY KEY /* sha256 hex */, user TEXT, created REAL, last_seen REAL, ip TEXT,
+  agent TEXT, source TEXT /* "local" or "saml" */)`. `last_seen` is written at most once a minute.
+- A session ends at `created + session_hours`, after `idle_minutes` without a request, on sign-out, or when its user
+  is removed or changes role. Ended sessions are deleted; a purge runs with retention.
+- Cookie: `norn_session=<token>; HttpOnly; Secure; SameSite=Lax; Path=/`, no `Max-Age` (ends with the browser), and
+  `Max-Age=0` on sign-out. `Lax`, not `Strict`: SAML's return is a cross-site POST followed by a redirect, and a
+  `Strict` cookie would not be sent on that redirect. Cross-site writes are still stopped by C4 (Origin and
+  `X-Norn-Client` on every POST).
+- Identity: `Identity(f"local:{name}", display or name, role)`. The role is read from `users.yaml` on each request,
+  never stored in the session.
+
+### 16.5 Routes
+
+| Route | Who | What |
+|---|---|---|
+| `GET /login` | anyone | sign-in page (`static/login.html`, `static/login.js`) |
+| `POST /api/login` `{name, password}` | anyone | 200 `{user}` and `Set-Cookie`; 401 `{error: "wrong name or password"}`; 429 with `Retry-After` |
+| `POST /api/logout` | signed in | ends the session; 200 and the clearing cookie |
+| `GET /logout` | anyone | a page whose script posts `/api/logout`, then goes to `/login` |
+| `GET /api/admin/sessions` | admin | `[{user, created, last_seen, ip, source}]` (never the id) |
+| `POST /api/admin/sessions/revoke` `{user}` | admin | ends every session of that user |
+
+All C4 checks apply to `/api/login` (it is a JSON POST with `X-Norn-Client`). In local mode a page request without a
+valid session gets `303` to `/login?next=<path>`; `next` must be a path on this server that starts with `/` and not
+`//`, else `/`. An `/api` request without one gets 401 `{error: "signed out"}`. `bootstrap.central` and `/api/me`
+gain `auth: "local"` and `sign_out: "/logout"`; pages that get a 401 go to `/login?next=<their path>`.
+
+### 16.6 Guessing
+
+- Per name (as typed, lowercased, unknown names too): 5 failures in 15 minutes lock it for 15 minutes.
+- Per client address: 20 failures in 15 minutes lock it for 15 minutes.
+- A locked name or address gets 429 `{error: "too many attempts, try later"}` with `Retry-After`, the same answer
+  for known and unknown names. A success clears the name's count.
+- Client address: the socket peer; when the peer is in `trusted_proxies`, the right-most `X-Forwarded-For` entry.
+- Counters live in memory (one replica, section 14).
+
+### 16.7 Audit
+
+`login_ok` (actor, source, ip), `login_failed` (`name`: a known name as is, any other as `unknown:<keyed hash>`, since it may be a password
+typed into the name field; `reason`
+`unknown|wrong|locked`; ip), `logout`, `session_ended` (`reason` `expired|idle|user_changed|revoked`),
+`sessions_revoked` (admin, user). The `reason` is only in the audit trail; the answer is always the same.
+
+### 16.8 Deployment
+
+- `deploy/k8s/components/local-auth/` (a kustomize Component): removes the oauth2-proxy container and its ConfigMap,
+  sets `listen: 0.0.0.0` and `auth.mode: local` in `central.yaml`, mounts Secret `norn-central-users` at
+  `/etc/norn-central/users/` as a directory, never by `subPath`, which would never see Secret updates
+  (`defaultMode: 0440`, pod `fsGroup: 10001`), points the Service and the ALB health
+  check at port 8765 `/healthz`, and changes the NetworkPolicy's ingress port to 8765.
+- `deploy/k8s/overlays/eks-auto-local/`: `eks-auto` plus that component.
+- The ALB terminates TLS; ALB to pod is HTTP inside the VPC (as with the sidecar).
+
+### 16.9 Rules changed (AGENTS.md)
+
+- C2: a verified signed token, **or in local mode a valid session cookie**, on every request but `/healthz`, `/login`,
+  `/logout`, `/api/login` and static files.
+- C3: bind 127.0.0.1 only, **except `listen: 0.0.0.0` in local mode**, where the NetworkPolicy admits only the VPC.
+- C5: roles only from the token **or from `users.yaml`**; deny by default; no default admin.
+- C13 (new): passwords only as scrypt hashes in a Secret; never in config, argv, environment, logs or audit; no
+  default users.
+
+### 16.10 Work packages
+
+| WP | Files | Owner of the contract |
+|---|---|---|
+| L1 | `config.py` (local mode, listen, trusted_proxies, users file), `sessions.py` (new), `authn.py` (`identify` from the cookie), `store.py` (sessions table), `server.py`, `app.py`, `cli.py` (`hash-password`, `--listen` refused), tests `test_central_local_auth.py` | 16.2-16.7 |
+| L2 | `static/login.html`, `static/logout.html`, `static/login.js` (new; L1 serves them at `/login`, `/logout` and `/central/static/login.js` with the Central page CSP), `static/central.js` (401 to login, sign-out link), `src/norn/web/static/app.html` (same, only when `central.auth == "local"`), `static/admin.html`/`central.js` Sessions card, tests in `test_central_pages.py` | 16.5 |
+| L3 | `deploy/k8s/components/local-auth/`, `deploy/k8s/overlays/eks-auto-local/`, `deploy/README.md`, `deploy/k8s/base/secret-users-example.yaml`, tests in `test_central_deploy.py` | 16.8 |

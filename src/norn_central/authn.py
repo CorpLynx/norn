@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 import jwt
 
@@ -176,8 +177,14 @@ def plain_identity_headers(headers: Mapping[str, str]) -> list[str]:
     return [h for h in PLAIN_IDENTITY_HEADERS if h in present]
 
 
-def identify(headers: Mapping[str, str], cfg: CentralConfig, verifier: Verifier | None) -> Identity:
+def identify(headers: Mapping[str, str], cfg: CentralConfig, verifier: Verifier | None,
+             sessions: Any = None) -> Identity:
     lowered = {str(k).lower(): v for k, v in headers.items()}
+    if cfg.auth_mode == "local":                        # the norn_session cookie, nothing else (spec 16.4)
+        if sessions is None:
+            raise RuntimeError("no session service configured")
+        from .sessions import cookie_token
+        return sessions.identify(cookie_token(lowered))
     if cfg.auth_mode == "dev":
         name = lowered.get(DEV_HEADER)
         if not name:

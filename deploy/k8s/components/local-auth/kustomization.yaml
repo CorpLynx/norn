@@ -1,0 +1,43 @@
+# Name-and-password sign-in (docs/central-spec.md 16.8): no oauth2-proxy sidecar; Norn Central listens on 8765
+# behind the ALB and checks passwords itself. Users come from Secret norn-central-users (create it out of band).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - path: remove-oauth2-proxy.yaml
+  - path: configmap-central.yaml
+  - target: {kind: Deployment, name: norn-central}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/ports
+        value:
+          - {name: http, containerPort: 8765}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: users, mountPath: /etc/norn-central/users, readOnly: true}   # a directory: subPath mounts never see Secret updates
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: users
+          secret: {secretName: norn-central-users, defaultMode: 0440}
+  - target: {kind: Service, name: norn-central}
+    patch: |-
+      - op: replace
+        path: /spec/ports
+        value:
+          - {name: http, port: 8765, targetPort: 8765}
+  - target: {kind: Ingress, name: norn-central}
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/http/paths/0/backend/service/port/number
+        value: 8765
+      - op: add
+        path: /metadata/annotations/alb.ingress.kubernetes.io~1healthcheck-path
+        value: /healthz
+      - op: add
+        path: /metadata/annotations/alb.ingress.kubernetes.io~1healthcheck-port
+        value: "8765"
+  - target: {kind: NetworkPolicy, name: norn-central}
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/ports/0/port
+        value: 8765

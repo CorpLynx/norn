@@ -46,3 +46,4 @@ details{margin:4px 0}summary{cursor:pointer;color:var(--muted)}
 .toast.err{border-left-color:var(--warn)}
 table.audit td.req { overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 table.audit td:first-child { white-space: nowrap; }
+.login{max-width:380px;margin:12vh auto 0}.login input[type=password]{width:100%;font:inherit;padding:5px 8px;border:1px solid var(--line2);border-radius:var(--r1);background:var(--raised);color:var(--text)}.login .row{margin-top:12px}.login p.warn{min-height:1.4em;margin:8px 0 0}

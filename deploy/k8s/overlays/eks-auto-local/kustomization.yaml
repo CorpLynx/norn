@@ -1,0 +1,7 @@
+# eks-auto plus name-and-password sign-in. Set the image and certificate in ../eks-auto as before.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../eks-auto
+components:
+  - ../../components/local-auth

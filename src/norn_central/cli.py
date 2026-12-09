@@ -1,7 +1,9 @@
-"""`norn-central serve | check-config` (docs/central-spec.md 4). There is no --host: it binds 127.0.0.1 only (C3)."""
+"""`norn-central serve | check-config | hash-password` (docs/central-spec.md 4, 16). There is no --host or --listen:
+it binds 127.0.0.1, or the config's `listen` in local mode (C3)."""
 from __future__ import annotations
 
 import dataclasses
+import getpass
 import signal
 import sys
 from typing import Any
@@ -12,6 +14,7 @@ from norn.errors import NornError
 
 from . import kinds
 from .config import CentralConfig, ConfigError, check_schedule_kinds, load_config
+from .sessions import MAX_PASSWORD, MIN_PASSWORD, hash_password
 
 
 def _fail(problems: list[str]) -> None:
@@ -52,8 +55,8 @@ def serve(config: str | None, demo: bool, port: int | None) -> None:
 
     cfg = _load(config, demo)
     if port:
-        cfg = dataclasses.replace(cfg, port=port,
-                                  public_url=f"http://127.0.0.1:{port}" if cfg.auth_mode == "dev" else cfg.public_url)
+        loopback = cfg.auth_mode == "dev" or cfg.public_url.startswith("http://127.0.0.1:")
+        cfg = dataclasses.replace(cfg, port=port, public_url=f"http://127.0.0.1:{port}" if loopback else cfg.public_url)
     verifier = Verifier(cfg.oidc) if cfg.auth_mode == "proxy-oidc" else None
     try:
         capp = CentralApp(cfg, demo=demo, verifier=verifier)
@@ -64,7 +67,7 @@ def serve(config: str | None, demo: bool, port: int | None) -> None:
         _fail([str(exc)])
     signal.signal(signal.SIGTERM, _terminate)
     capp.start()
-    url = f"http://127.0.0.1:{cfg.port}/" + ("#as=alice" if cfg.auth_mode == "dev" else "")
+    url = f"http://{cfg.listen}:{cfg.port}/" + ("#as=alice" if cfg.auth_mode == "dev" else "")
     click.echo(f"Norn Central is listening on {url}" + ("  (demo lab, dev sign-in)" if demo else ""))
     try:
         httpd.serve_forever()
@@ -82,6 +85,27 @@ def check_config(config: str, demo: bool) -> None:
     """Check the configuration and print every problem; exit 1 if there is any."""
     _load(config, demo)
     click.echo("configuration ok")
+
+
+def _is_tty() -> bool:
+    return sys.stdin.isatty()
+
+
+@cli.command("hash-password")
+def hash_password_cmd() -> None:
+    """Print a scrypt hash for users.yaml. The password is typed at a prompt (or one line on stdin), never an argument."""
+    if _is_tty():
+        password = getpass.getpass("Password: ")
+        again = getpass.getpass("Password again: ")
+        if password != again:
+            _fail(["passwords do not match"])
+    else:
+        password = sys.stdin.readline().rstrip("\r\n")
+    if len(password) < MIN_PASSWORD:
+        _fail([f"password must be at least {MIN_PASSWORD} characters"])
+    if len(password) > MAX_PASSWORD:
+        _fail([f"password must be at most {MAX_PASSWORD} characters"])
+    click.echo(hash_password(password))
 
 
 def main() -> None:

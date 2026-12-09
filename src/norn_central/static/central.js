@@ -74,7 +74,10 @@ if (typeof document !== "undefined") {
     return body;
   }
   const post = (path, body) => api(path, { method: "POST", body: body ?? {} });
+  /* Local sign-in: a 401 means the session ended (or never began), so go to the sign-in page and come back here. */
+  function toLogin() { location.assign(`/login?next=${encodeURIComponent(location.pathname + location.search)}`); }
   function fail(e) {
+    if (e.status === 401 && (me ? me.auth === "local" : true) && !devUser) { toLogin(); return; }
     if (e.status === 401) toast("Your session has ended. Sign in again.", true);
     else if (e.status === 403) toast("Not allowed. Ask an admin for access.", true);
     else if (e.status === 429) toast(`Too many jobs. Try again in ${e.retry || "a little while"} s.`, true);
@@ -259,8 +262,13 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
     setHtml(main, `<h1>Admin</h1>
 <div class="card"><h2>Health</h2><div class="row"><button data-health="configure.check">Check configuration</button><button data-health="configure.check:conn">Check with connections</button><button data-health="inventory.validate">Validate inventory</button></div><div id="hout"></div></div>
 <div class="card"><h2>Schedules</h2><div id="sched"></div></div>
+<div class="card"><h2>Sessions</h2><div id="sess"></div></div>
 <div class="card"><h2>Audit</h2><form id="af" class="row"><input type="text" id="aactor" placeholder="actor" aria-label="Actor"><input type="text" id="astatus" placeholder="status" aria-label="Status"><button type="submit">Filter</button></form><div id="aout"></div></div>
 <div class="card"><h2>Config</h2><div id="cfg"></div></div>`);
+    const loadSess = guard(async () => {
+      const rows = await api("/api/admin/sessions");
+      setHtml($("#sess"), rows.length ? `<table><thead><tr><th>User</th><th>Created</th><th>Last seen</th><th>IP</th><th>Source</th><th></th></tr></thead><tbody>${rows.map((r) => `<tr><td>${esc(r.user)}</td><td>${esc(fmtTime(r.created))}</td><td>${esc(fmtTime(r.last_seen))}</td><td>${esc(r.ip || "-")}</td><td>${esc(r.source || "-")}</td><td><button data-revoke="${esc(r.user)}">Sign out everywhere</button></td></tr>`).join("")}</tbody></table>` : '<p class="muted">No signed-in sessions.</p>');
+    });
     const loadSched = guard(async () => {
       const s = await api("/api/admin/schedules");
       const rows = Array.isArray(s) ? s : Object.entries(s).map(([name, v]) => ({ name, ...(isObj(v) ? v : { value: v }) }));
@@ -279,6 +287,7 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
     main.addEventListener("click", guard(async (ev) => {
       const t = ev.target;
       if (t.dataset.run) { await post(`/api/admin/schedules/${encodeURIComponent(t.dataset.run)}/run`); toast("Started. See Jobs."); loadSched(); }
+      if (t.dataset.revoke) { await post("/api/admin/sessions/revoke", { user: t.dataset.revoke }); toast("Signed out everywhere."); loadSess(); }
       if (t.dataset.health) {
         const [kind, conn] = t.dataset.health.split(":");
         const r = await post("/api/jobs", { kind, params: conn ? { test_connections: true } : {} });
@@ -293,6 +302,7 @@ ${j.stderr_tail ? `<h3>stderr (tail)</h3><pre>${esc(j.stderr_tail)}</pre>` : ""}
     $("#af").addEventListener("submit", (ev) => { ev.preventDefault(); loadAudit(); });
     guard(async () => setHtml($("#cfg"), resultHtml(await api("/api/admin/config"))))();
     loadSched(); loadAudit();
+    if (me.auth === "local") loadSess(); else $("#sess").closest(".card").hidden = true;
   }
 
   const pages = { jobs: pageJobs, tools: pageTools, routes: pageRoutes, admin: pageAdmin };

@@ -60,6 +60,10 @@ CREATE INDEX IF NOT EXISTS jobs_state ON jobs (state);
 CREATE TABLE IF NOT EXISTS snapshots (
     id TEXT PRIMARY KEY, created REAL NOT NULL, pinned INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS schedules (name TEXT PRIMARY KEY, state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY, user TEXT NOT NULL, created REAL NOT NULL, last_seen REAL NOT NULL, ip TEXT, agent TEXT,
+    source TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user);
 """
 
 
@@ -228,6 +232,37 @@ class Store:
             state = self.schedule_state(name)
             state.update(changes)
             self._run("INSERT OR REPLACE INTO schedules (name, state) VALUES (?, ?)", (name, json.dumps(state)))
+
+    # ---- sessions (id is the sha256 of the cookie token, never the token) ------------------------
+    def add_session(self, sid: str, user: str, now: float, ip: str, agent: str, source: str) -> None:
+        self._run("INSERT INTO sessions (id, user, created, last_seen, ip, agent, source) VALUES (?,?,?,?,?,?,?)",
+                  (sid, user, now, now, ip, agent, source))
+
+    def get_session(self, sid: str) -> dict | None:
+        rows = self._run("SELECT user, created, last_seen, ip, source FROM sessions WHERE id = ?", (sid,))
+        return dict(rows[0]) if rows else None
+
+    def touch_session(self, sid: str, now: float) -> None:
+        self._run("UPDATE sessions SET last_seen = ? WHERE id = ?", (now, sid))
+
+    def delete_session(self, sid: str) -> int:
+        with self._lock:
+            return self._db.execute("DELETE FROM sessions WHERE id = ?", (sid,)).rowcount
+
+    def delete_user_sessions(self, user: str) -> list[dict]:
+        """End every session of `user`; returns what was deleted (user, source) for the audit trail."""
+        with self._lock:
+            rows = [dict(r) for r in self._db.execute("SELECT user, source FROM sessions WHERE user = ?", (user,))]
+            self._db.execute("DELETE FROM sessions WHERE user = ?", (user,))
+        return rows
+
+    def list_sessions(self) -> list[dict]:
+        return [dict(r) for r in self._run("SELECT user, created, last_seen, ip, source FROM sessions "
+                                           "ORDER BY created DESC, rowid DESC")]
+
+    def purge_sessions(self, created_before: float) -> int:
+        with self._lock:
+            return self._db.execute("DELETE FROM sessions WHERE created < ?", (created_before,)).rowcount
 
     # ---- retention -----------------------------------------------------------------------------
     def purge(self, older_than: float) -> int:

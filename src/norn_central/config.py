@@ -1,6 +1,7 @@
 """Norn Central configuration (central.yaml). Every problem is collected, then reported together; all fail closed."""
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import stat
@@ -73,7 +74,7 @@ class CentralConfig:
     port: int
     data_dir: Path
     inventory: Path | None
-    auth_mode: str                                        # "proxy-oidc" | "dev"
+    auth_mode: str                                        # "proxy-oidc" | "dev" | "local"
     oidc: OidcConfig | None = None
     dev_users: tuple = ()
     console_operators: bool = False
@@ -82,6 +83,11 @@ class CentralConfig:
     retention_days: int = 30
     routes_keep: int = 30
     schedules: tuple = ()
+    listen: str = "127.0.0.1"                             # anything else only in local mode (spec 16.2)
+    trusted_proxies: tuple = ()                           # CIDR strings whose X-Forwarded-For is believed
+    users_file: Path | None = None
+    session_hours: int = 12
+    idle_minutes: int = 60
 
 
 def default_schedules() -> tuple:
@@ -157,17 +163,22 @@ def _build(raw: dict, demo: bool, problems: list[str]) -> CentralConfig | None:
         problems.append("auth must be a mapping with a mode")
         auth = {}
     mode = auth.get("mode")
+    listen = _listen(raw.get("listen", "127.0.0.1"), mode, problems)
+    proxies = _proxies(raw.get("trusted_proxies"), problems)
     public_url = raw.get("public_url")
-    _check_public_url(public_url, mode, port, problems)
+    _check_public_url(public_url, mode, port, problems, listen)
     oidc, dev_users = None, ()
+    local: dict = {}
     if mode == "proxy-oidc":
         oidc = _oidc(auth, problems)
     elif mode == "dev":
         if not demo:
             problems.append("auth.mode dev is only allowed with --demo")
         dev_users = _dev_users(auth.get("dev_users"), problems)
+    elif mode == "local":
+        local = _local(auth, problems)
     else:
-        problems.append("auth.mode must be proxy-oidc or dev")
+        problems.append("auth.mode must be proxy-oidc, dev or local")
 
     data_dir = _data_dir(raw.get("data_dir"), demo, problems)
     inventory = _inventory(raw.get("inventory"), demo, problems)
@@ -185,7 +196,8 @@ def _build(raw: dict, demo: bool, problems: list[str]) -> CentralConfig | None:
     return CentralConfig(
         public_url=public_url.rstrip("/"), port=port, data_dir=data_dir, inventory=inventory, auth_mode=mode,
         oidc=oidc, dev_users=dev_users, console_operators=console, limits=limits, device_slots=slots,
-        retention_days=retention, routes_keep=keep, schedules=schedules)
+        retention_days=retention, routes_keep=keep, schedules=schedules, listen=listen, trusted_proxies=proxies,
+        **local)
 
 
 def _opt_int(raw: dict, key: str, default: int, lo: int, problems: list[str]) -> int:
@@ -195,7 +207,60 @@ def _opt_int(raw: dict, key: str, default: int, lo: int, problems: list[str]) ->
     return default if v is None else v
 
 
-def _check_public_url(url: Any, mode: Any, port: int, problems: list[str]) -> None:
+def _listen(value: Any, mode: Any, problems: list[str]) -> str:
+    if not isinstance(value, str):
+        problems.append("listen must be an IPv4 address")
+        return "127.0.0.1"
+    if mode != "local":
+        if value != "127.0.0.1":
+            problems.append("listen must be 127.0.0.1 unless auth.mode is local")
+        return "127.0.0.1"
+    try:
+        ipaddress.IPv4Address(value)
+    except ValueError:
+        problems.append("listen must be an IPv4 address")
+        return "127.0.0.1"
+    return value
+
+
+def _proxies(value: Any, problems: list[str]) -> tuple:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        problems.append("trusted_proxies must be a list of CIDR blocks")
+        return ()
+    out = []
+    for item in value:
+        try:
+            out.append(str(ipaddress.ip_network(item, strict=False)))
+        except (ValueError, TypeError):
+            problems.append("trusted_proxies entries must be CIDR blocks such as 10.60.0.0/16")
+    return tuple(out)
+
+
+def _local(auth: dict, problems: list[str]) -> dict:
+    """Local sign-in: the users file is read and checked here too, so check-config reports everything at once."""
+    from .sessions import load_users
+    out: dict[str, Any] = {}
+    unknown = set(auth) - {"mode", "users_file", "session_hours", "idle_minutes"}
+    if unknown:
+        problems.append(f"auth: unknown keys for local mode: {sorted(str(k) for k in unknown)}")
+    hours = _int(auth.get("session_hours", 12), "auth.session_hours", 1, 24, problems)
+    idle = _int(auth.get("idle_minutes", 60), "auth.idle_minutes", 5, 480, problems)
+    path = auth.get("users_file")
+    if not isinstance(path, str) or not path:
+        problems.append("auth.users_file is required in local mode")
+    else:
+        out["users_file"] = Path(path).expanduser()
+        problems.extend(load_users(out["users_file"])[1])
+    if hours is not None:
+        out["session_hours"] = hours
+    if idle is not None:
+        out["idle_minutes"] = idle
+    return out
+
+
+def _check_public_url(url: Any, mode: Any, port: int, problems: list[str], listen: str = "127.0.0.1") -> None:
     if not isinstance(url, str) or not url:
         problems.append("public_url is required")
         return
@@ -211,8 +276,11 @@ def _check_public_url(url: Any, mode: Any, port: int, problems: list[str]) -> No
         return
     if mode == "dev" and parts.scheme == "http" and host == "127.0.0.1" and uport == port:
         return
-    if mode == "dev":
-        problems.append(f"public_url must be https, or http://127.0.0.1:{port} in dev mode")
+    if mode == "local" and parts.scheme == "http" and host == "127.0.0.1" and uport == port and listen == "127.0.0.1":
+        return
+    if mode in ("dev", "local"):
+        problems.append(f"public_url must be https, or http://127.0.0.1:{port} in {mode} mode"
+                        + (" with listen 127.0.0.1" if mode == "local" else ""))
     else:
         problems.append("public_url must be https")
 

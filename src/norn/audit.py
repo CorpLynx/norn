@@ -148,7 +148,7 @@ def write_record(record: dict[str, Any]) -> None:
         pass
 
 
-def event(name: str, **fields: Any) -> None:
+def event(name: str, /, **fields: Any) -> None:
     """A Norn Central event record (kind "central"). Fields must be JSON scalars; never tokens or credentials."""
     status = fields.pop("status", "ok")
     for key, value in fields.items():

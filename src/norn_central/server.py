@@ -1,6 +1,6 @@
 """HTTP for Norn Central: request checks, sign-in, permissions, routes (docs/central-spec.md 7; rules C2-C4).
 
-Binds 127.0.0.1 only. Order of failures: header checks (400, 403, 413, 415), then who (401, 403), then the route.
+Binds 127.0.0.1 only (local sign-in may bind `listen`). Order of failures: header checks (400, 403, 413, 415), then who (401, 403), then the route.
 In dev mode (--demo) a browser cannot send X-Norn-Dev-User when it navigates, so pages and static files are served
 without a user there; every data call still needs one.
 """
@@ -15,7 +15,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Any, NamedTuple
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from norn import audit
 from norn.errors import NornError
@@ -26,6 +26,7 @@ from .app import ApiError, CentralApp
 from .authn import DEV_HEADER, AuthError, identify, plain_identity_headers
 from .jobs import LimitError
 from .kinds import ParamError
+from .sessions import LoginRefused, client_address, cookie_header, cookie_token, safe_next
 
 log = logging.getLogger("norn_central.server")
 
@@ -35,7 +36,12 @@ CENTRAL_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src
 PAGES = ("jobs", "tools", "routes", "admin")
 STATIC = {"central.css": "text/css; charset=utf-8", "central.js": "text/javascript; charset=utf-8"}
 ID = r"([A-Za-z0-9_-]{1,64})"
-REASONS = {"no_role": "no role is assigned to you: ask an admin", "unknown_dev_user": "unknown user"}
+REASONS = {"no_role": "no role is assigned to you: ask an admin", "unknown_dev_user": "unknown user",
+           "signed_out": "signed out"}
+LOCAL_PAGES = ("login", "logout")                      # static/<name>.html, served at /<name> in local mode
+LOCAL_STATIC = {"login.js": "text/javascript; charset=utf-8"}
+LOGIN_FAILED = "wrong name or password"
+LOCKED = "too many attempts, try later"
 
 
 class Raw(NamedTuple):
@@ -53,14 +59,21 @@ class Route(NamedTuple):
     pattern: re.Pattern
     action: str
     name: str
-    page: bool = False  # served without a user in dev mode
+    page: bool = False  # served without a user in dev mode; in local mode a missing session redirects to /login
+    public: bool = False  # needs no sign-in at all (local mode: /login, /logout, /api/login)
 
 
-def _routes() -> list[Route]:
-    def r(method: str, path: str, action: str, name: str, page: bool = False) -> Route:
-        return Route(method, re.compile(path + "$"), action, name, page)
+def _routes(local: bool = False) -> list[Route]:
+    def r(method: str, path: str, action: str, name: str, page: bool = False, public: bool = False) -> Route:
+        return Route(method, re.compile(path + "$"), action, name, page, public)
 
-    return [
+    sign_in = [
+        r("GET", "/login", "page", "login_page", public=True), r("GET", "/logout", "page", "logout_page", public=True),
+        r("POST", "/api/login", "page", "login", public=True), r("POST", "/api/logout", "me", "logout"),
+        r("GET", "/api/admin/sessions", "admin.sessions", "sessions"),
+        r("POST", "/api/admin/sessions/revoke", "admin.sessions", "sessions_revoke"),
+    ] if local else []
+    return sign_in + [
         r("GET", "/", "page", "root", True), r("GET", "/index.html", "page", "root", True),
         r("GET", "/central/(" + "|".join(PAGES) + ")", "page", "page", True),
         r("GET", "/central/static/([A-Za-z0-9._-]+)", "page", "static", True),
@@ -99,16 +112,26 @@ def _job_summary(job: Any) -> dict[str, Any]:
 def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
     cfg = capp.cfg
     dev = cfg.auth_mode == "dev"
+    local = cfg.auth_mode == "local"
     if dev:
         hosts = {f"127.0.0.1:{cfg.port}", f"localhost:{cfg.port}"}
         origins = {f"http://{h}" for h in hosts}
     else:
         hosts, origins = {urlsplit(cfg.public_url).netloc}, {cfg.public_url.rstrip("/")}
-    routes = _routes()
+    routes = _routes(local)
     root = resources.files("norn.web").joinpath("static/app.html").read_bytes()
     here = resources.files("norn_central").joinpath("static")
     pages = {name: here.joinpath(f"{name}.html").read_bytes() for name in PAGES}
     static = {name: here.joinpath(name).read_bytes() for name in STATIC}
+    types = dict(STATIC)
+    if local:                                          # written by another work package: absent means 404, not a crash
+        for name in LOCAL_PAGES:
+            with contextlib.suppress(OSError):
+                pages[name] = here.joinpath(f"{name}.html").read_bytes()
+        for name, ctype in LOCAL_STATIC.items():
+            types[name] = ctype
+            with contextlib.suppress(OSError):
+                static[name] = here.joinpath(name).read_bytes()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "norn-central"
@@ -196,10 +219,18 @@ def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
                 return False
             return True
 
-        def _identify(self, path: str) -> Any:
+        def _address(self) -> str:
+            return client_address(self.client_address[0], ", ".join(self.headers.get_all("X-Forwarded-For") or []),
+                                  capp.sessions.trusted if capp.sessions else ())
+
+        def _identify(self, path: str, route: Route) -> Any:
             try:
-                return identify(self.headers, cfg, capp.verifier)
+                return identify(self.headers, cfg, capp.verifier, capp.sessions)
             except AuthError as exc:
+                if local and exc.status == 401 and route.page and route.method == "GET":
+                    self._send(303, b"", "text/plain; charset=utf-8",
+                               extra=(("Location", "/login?next=" + quote(safe_next(self.path), safe="/")),))
+                    return None
                 plain = plain_identity_headers(self.headers)
                 if plain or exc.status == 403 or dev:
                     audit.event("access_denied", status="denied", reason=exc.reason, route=path,
@@ -233,10 +264,11 @@ def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
                             "method not allowed" if known or method not in ("GET", "POST") else "not found")
                 return
             route, m = found
-            anonymous = dev and route.page and DEV_HEADER not in {k.lower() for k in self.headers.keys()}
+            anonymous = route.public or (dev and route.page and DEV_HEADER not in {k.lower() for k in self.headers.keys()})
+            anonymous = anonymous or (local and route.name == "static")
             identity = None
             if not anonymous:
-                identity = self._identify(path)
+                identity = self._identify(path, route)
                 if identity is None:
                     return
             scope = (audit.actor(identity.id, identity.name, identity.role) if identity
@@ -290,9 +322,52 @@ def make_handler(capp: CentralApp) -> type[BaseHTTPRequestHandler]:
 
         def r_static(self, identity, m, query, body):
             name = m.group(1)
-            if name not in STATIC:
+            if name not in static:
                 raise ApiError(404, "not found")
-            return Raw(static[name], STATIC[name], CENTRAL_CSP)
+            return Raw(static[name], types[name], CENTRAL_CSP)
+
+        def _local_page(self, name: str) -> Raw:
+            if name not in pages:
+                raise ApiError(404, "not found")
+            return Raw(pages[name], "text/html; charset=utf-8", CENTRAL_CSP)
+
+        def r_login_page(self, identity, m, query, body):
+            return self._local_page("login")
+
+        def r_logout_page(self, identity, m, query, body):
+            return self._local_page("logout")
+
+        # ---- local sign-in (spec 16.5) ---------------------------------------------------------
+        def r_login(self, identity, m, query, body):
+            name, password = body.get("name"), body.get("password")
+            if not isinstance(name, str) or not isinstance(password, str) or not name:
+                raise ApiError(400, "name and password are required")
+            try:
+                token, who = capp.sessions.login(name, password, self._address(), self.headers.get("User-Agent") or "")
+            except LoginRefused as exc:
+                if exc.status == 429:
+                    raise LimitError(LOCKED, exc.retry_after) from None
+                raise ApiError(401, LOGIN_FAILED) from None
+            out: dict[str, Any] = {"user": {"id": who.id, "name": who.name, "role": who.role}}
+            if "next" in body:
+                out["next"] = safe_next(body["next"])
+            return Raw(json.dumps(out).encode(), "application/json", API_CSP, (("Set-Cookie", cookie_header(token)),))
+
+        def r_logout(self, identity, m, query, body):
+            if capp.sessions.end(cookie_token(self.headers)):
+                audit.event("logout")
+            return Raw(b'{"ok": true}', "application/json", API_CSP, (("Set-Cookie", cookie_header(None)),))
+
+        def r_sessions(self, identity, m, query, body):
+            return capp.sessions.listing()
+
+        def r_sessions_revoke(self, identity, m, query, body):
+            user = body.get("user")
+            if not isinstance(user, str) or not user:
+                raise ApiError(400, "user is required", field="user")
+            count = capp.sessions.revoke(user)
+            audit.event("sessions_revoked", user=user[:64], count=count)
+            return {"revoked": count}
 
         def r_routes_page(self, identity, m, query, body):
             text, csp = capp.snapshot_page(m.group(1))
@@ -398,5 +473,5 @@ class CentralServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, capp: CentralApp):
-        super().__init__(("127.0.0.1", capp.cfg.port), make_handler(capp))
+        super().__init__((capp.cfg.listen, capp.cfg.port), make_handler(capp))
         self.capp = capp

@@ -12,6 +12,8 @@ import pytest
 STATIC = Path(__file__).resolve().parents[1] / "src" / "norn_central" / "static"
 PAGES = ["jobs", "tools", "routes", "admin"]
 HTML = {p: (STATIC / f"{p}.html").read_text() for p in PAGES}
+LOGIN_JS = (STATIC / "login.js").read_text()
+APP = (Path(__file__).resolve().parents[1] / "src" / "norn" / "web" / "static" / "app.html").read_text()
 JS = (STATIC / "central.js").read_text()
 CSS = (STATIC / "central.css").read_text()
 NODE = shutil.which("node") or ("/opt/homebrew/bin/node" if Path("/opt/homebrew/bin/node").exists() else None)
@@ -98,3 +100,46 @@ console.log(JSON.stringify(r));
     assert r["as"] == ["bob", "", "a b"]
     assert r["hash"]["kind"] == "aws.find-ip" and json.loads(r["hash"]["params"]) == {"ip": "1.2.3.4"}
     assert "warn" in r["chip"] and "red" not in r["chip"]
+
+
+@pytest.mark.parametrize("page", ["login", "logout"])
+def test_login_pages_are_csp_clean(page):
+    h = (STATIC / f"{page}.html").read_text()
+    assert f'<body data-page="{page}">' in h
+    assert not re.search(r"<script(?![^>]*\bsrc=)", h) and not re.search(r"<style|\sstyle\s*=", h, re.I)
+    assert not re.search(r"\son[a-z]+\s*=", h, re.I) and not re.search(r"https?://|//cdn", h)
+    assert set(re.findall(r'(?:src|href)="([^"]+)"', h)) == {"/central/static/central.css", "/central/static/login.js"}
+
+
+def test_login_form_fields():
+    h = (STATIC / "login.html").read_text()
+    assert 'autocomplete="username"' in h and 'autocomplete="current-password"' in h and 'type="password"' in h
+    assert 'aria-live="polite"' in h and 'type="submit"' in h
+
+
+def test_login_js_no_storage_no_dynamic_code_and_headers():
+    assert not re.search(r"https?://|localStorage|sessionStorage|indexedDB|document\.cookie", LOGIN_JS)
+    assert not re.search(r"\beval\(|new Function|innerHTML|document\.write", LOGIN_JS)
+    assert '"X-Norn-Client": "1"' in LOGIN_JS and '"Content-Type": "application/json"' in LOGIN_JS
+    assert 'credentials: "same-origin"' in LOGIN_JS and "/api/login" in LOGIN_JS and "/api/logout" in LOGIN_JS
+    assert "Wrong name or password." in LOGIN_JS and "err.textContent" in LOGIN_JS
+
+
+def test_central_js_local_401_and_sessions():
+    assert "/login?next=" in JS and 'me.auth === "local"' in JS
+    assert "/api/admin/sessions/revoke" in JS and "Sign out everywhere" in JS
+
+
+def test_app_local_auth_redirect_is_guarded():
+    m = re.search(r"if \(r\.status === 401 && CEN\(\) && CEN\(\)\.auth === \"local\"\) \{[^}]*?/login\?next=", APP)
+    assert m, "the 401 redirect must be guarded by central.auth === local"
+    assert APP.count("/login?next=") == 1
+
+
+@pytest.mark.skipif(NODE is None, reason="node not available")
+def test_safe_next_under_node():
+    script = """
+const {safeNext} = require('./login.js');
+console.log(JSON.stringify(['/jobs?x=1#a', '//evil.com', '/\\\\evil', 'https://evil.com', '', null, 'jobs', '/ok'].map(safeNext)));
+"""
+    assert json.loads(_node(script)) == ["/jobs?x=1#a", "/", "/", "/", "/", "/", "/", "/ok"]

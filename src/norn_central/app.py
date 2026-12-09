@@ -30,6 +30,7 @@ from .authn import SYSTEM
 from .config import CentralConfig, ConfigError, check_schedule_kinds
 from .jobs import JobRunner, LimitError
 from .scheduler import Scheduler
+from .sessions import RELOAD_EVERY, SessionService, UserStore
 from .store import Store
 
 log = logging.getLogger("norn_central.app")
@@ -104,7 +105,8 @@ def _epoch(text: str) -> float:
 
 
 class CentralApp:
-    def __init__(self, cfg: CentralConfig, *, demo: bool, verifier: Any = None, run_scheduler: bool = True):
+    def __init__(self, cfg: CentralConfig, *, demo: bool, verifier: Any = None, run_scheduler: bool = True,
+                 session_opts: dict | None = None):
         problems = check_schedule_kinds(cfg, set(kinds.REGISTRY))
         if problems:
             raise ConfigError(problems)
@@ -126,6 +128,13 @@ class CentralApp:
 
             self.inv = load_inventory(cfg.inventory)
         self.store = Store(data / "central.db")
+        self.sessions = None
+        if cfg.auth_mode == "local":                   # session_opts: clock, reload interval, slots (tests)
+            opts = dict(session_opts or {})
+            users = UserStore(cfg.users_file, clock=opts.get("clock", time.time),
+                              interval=opts.pop("reload_every", RELOAD_EVERY))
+            self.sessions = SessionService(self.store, users, session_hours=cfg.session_hours,
+                                           idle_minutes=cfg.idle_minutes, trusted=cfg.trusted_proxies, **opts)
         self._topo_lock = threading.Lock()
         self.app = App(self.inv, demo=demo, on_trace=self._on_trace)
         self.app.trace_slots = threading.BoundedSemaphore(cfg.limits.traces_total)  # the limit is ours, not Norn's 2
@@ -175,6 +184,8 @@ class CentralApp:
         """Retention (spec 5): delete old traces and jobs with their directories, and surplus route snapshots."""
         cutoff = (time.time() if now is None else now) - self.cfg.retention_days * 86400
         self.store.purge(cutoff)
+        if self.sessions:
+            self.sessions.purge()
         jobs_dir = self.cfg.data_dir / "jobs"
         for d in jobs_dir.iterdir():
             if d.is_dir() and not d.is_symlink() and d.stat().st_mtime < cutoff and self.store.get_job(d.name) is None:
@@ -193,13 +204,15 @@ class CentralApp:
             return True
 
     def central(self, identity: Any) -> dict[str, Any]:
-        dev = self.cfg.auth_mode == "dev"
+        dev, local = self.cfg.auth_mode == "dev", self.cfg.auth_mode == "local"
         nav = [{"label": label, "href": href} for label, href in NAV]
         if authz.allowed(identity, "admin.audit", self.cfg):
             nav.append({"label": "Admin", "href": "/central/admin"})
         out: dict[str, Any] = {"user": {"id": identity.id, "name": identity.name, "role": identity.role},
                                "permissions": authz.permissions(identity, self.cfg), "nav": nav,
-                               "sign_out": None if dev else "/oauth2/sign_out", "demo": dev}
+                               "sign_out": None if dev else "/logout" if local else "/oauth2/sign_out", "demo": dev}
+        if local:
+            out["auth"] = "local"
         if dev:
             out["dev_users"] = [{"name": u.name, "role": u.role} for u in self.cfg.dev_users]
         return out
@@ -208,6 +221,8 @@ class CentralApp:
         c = self.central(identity)
         out = {"id": identity.id, "name": identity.name, "role": identity.role, "permissions": c["permissions"],
                "nav": c["nav"], "sign_out": c["sign_out"], "demo": c["demo"]}
+        if "auth" in c:
+            out["auth"] = c["auth"]
         if "dev_users" in c:
             out["dev_users"] = c["dev_users"]
         return out
@@ -517,7 +532,7 @@ class CentralApp:
         c = self.cfg
         out: dict[str, Any] = {
             "public_url": c.public_url, "port": c.port, "data_dir": str(c.data_dir),
-            "inventory": str(c.inventory) if c.inventory else None, "auth_mode": c.auth_mode,
+            "inventory": str(c.inventory) if c.inventory else None, "auth_mode": c.auth_mode, "listen": c.listen,
             "console_operators": c.console_operators, "limits": vars(c.limits).copy(),
             "device_slots": dict(c.device_slots), "retention_days": c.retention_days, "routes_keep": c.routes_keep,
             "schedules": [{"name": s.name, "kind": s.kind, "at": s.at, "every": s.every, "enabled": s.enabled}

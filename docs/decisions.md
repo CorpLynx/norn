@@ -3,6 +3,16 @@
 Short records of choices made while building norn. Each one says why it was made, so a later
 change can be judged against the original reason. Newest first.
 
+## D28. Norn Central signs people in with a name and password for the proof of concept (2026-12-09)
+
+The owner chose name and password for the proof of concept, with Entra to follow by SAML. Norn Central now checks
+passwords itself in a `local` mode (spec section 16): scrypt hashes in a Secret, server-side sessions behind an
+HttpOnly cookie, lockouts per name and per address, and one answer for every failed sign-in. With no sidecar in
+front, the pod must listen beyond loopback, so rule C3 gains its one exception (`listen: 0.0.0.0` in local mode,
+the NetworkPolicy admitting only the VPC). The session layer is written for SAML to reuse; the plan is
+`docs/central-saml-plan.md`, not yet approved. `proxy-oidc` stays: Entra OIDC needs no new code if SAML turns out
+not to be required.
+
 ## D27. Norn Central: one shared Norn for a team (2026-12-09)
 
 The owner asked for a version of Norn that several people use at once from a central UI. It is a second program in

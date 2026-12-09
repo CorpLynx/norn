@@ -171,3 +171,104 @@ def test_kustomize_builds_offline(path):
     )
     assert r.returncode == 0, r.stderr
     assert "kind: Deployment" in r.stdout
+
+
+# ---- name-and-password overlay (spec section 16.8) ----
+
+K8S = DEPLOY / "k8s"
+needs_kubectl = pytest.mark.skipif(shutil.which("kubectl") is None, reason="kubectl not installed")
+
+
+def _render(path):
+    r = subprocess.run(["kubectl", "kustomize", str(K8S / path)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return r.stdout, [d for d in yaml.safe_load_all(r.stdout) if d]
+
+
+def _pod(docs):
+    return _kind(docs, "Deployment")[0]["spec"]["template"]["spec"]
+
+
+@needs_kubectl
+def test_local_overlay_single_container_no_proxy():
+    text, docs = _render("overlays/eks-auto-local")
+    pod = _pod(docs)
+    assert [c["name"] for c in pod["containers"]] == ["norn-central"]
+    assert "oauth2" not in text.lower()
+    assert pod["containers"][0]["ports"] == [{"name": "http", "containerPort": 8765}]
+    sc = pod["containers"][0]["securityContext"]
+    assert sc["runAsNonRoot"] is True and sc["readOnlyRootFilesystem"] is True
+    assert sc["capabilities"]["drop"] == ["ALL"]
+    assert pod["securityContext"]["fsGroup"] == 10001
+    assert pod["securityContext"]["runAsNonRoot"] is True
+
+
+@needs_kubectl
+def test_local_overlay_users_secret_mount():
+    _, docs = _render("overlays/eks-auto-local")
+    pod = _pod(docs)
+    mounts = [m for m in pod["containers"][0]["volumeMounts"] if m["name"] == "users"]
+    assert mounts == [
+        {"name": "users", "mountPath": "/etc/norn-central/users", "readOnly": True}
+    ]
+    vol = next(v for v in pod["volumes"] if v["name"] == "users")
+    assert vol["secret"]["secretName"] == "norn-central-users"
+    assert vol["secret"]["defaultMode"] == 0o440
+    assert not any(v["name"] in ("proxy-config", "proxy-secrets") for v in pod["volumes"])
+
+
+@needs_kubectl
+def test_local_overlay_central_yaml():
+    _, docs = _render("overlays/eks-auto-local")
+    cm = next(d for d in _kind(docs, "ConfigMap") if d["metadata"]["name"] == "norn-central-config")
+    cfg = yaml.safe_load(cm["data"]["central.yaml"])
+    assert cfg["listen"] == "0.0.0.0" and cfg["port"] == 8765
+    assert cfg["trusted_proxies"] == ["10.60.0.0/16"]
+    assert cfg["auth"] == {
+        "mode": "local",
+        "users_file": "/etc/norn-central/users/users.yaml",
+        "session_hours": 12,
+        "idle_minutes": 60,
+    }
+    for key in ("issuer", "audience", "jwks_url", "tenant_id", "roles_claim", "role_map", "id_claims", "name_claims"):
+        assert key not in cfg["auth"]
+
+
+@needs_kubectl
+def test_local_overlay_ports_everywhere():
+    _, docs = _render("overlays/eks-auto-local")
+    svc = _kind(docs, "Service")[0]
+    assert [(p["port"], p["targetPort"]) for p in svc["spec"]["ports"]] == [(8765, 8765)]
+    ing = _kind(docs, "Ingress")[0]
+    ann = ing["metadata"]["annotations"]
+    assert ann["alb.ingress.kubernetes.io/healthcheck-port"] == "8765"
+    assert ann["alb.ingress.kubernetes.io/healthcheck-path"] == "/healthz"
+    assert ann["alb.ingress.kubernetes.io/target-type"] == "ip"
+    assert ing["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"]["port"]["number"] == 8765
+    np = _kind(docs, "NetworkPolicy")[0]["spec"]["ingress"]
+    assert np == [{"from": [{"ipBlock": {"cidr": "10.60.0.0/16"}}], "ports": [{"protocol": "TCP", "port": 8765}]}]
+    c = _pod(docs)["containers"][0]
+    for name in ("readinessProbe", "livenessProbe"):
+        assert "127.0.0.1:8765/healthz" in c[name]["exec"]["command"][2]
+
+
+@needs_kubectl
+def test_eks_auto_overlay_unchanged():
+    text, docs = _render("overlays/eks-auto")
+    assert {c["name"] for c in _pod(docs)["containers"]} == {"norn-central", "oauth2-proxy"}
+    ann = _kind(docs, "Ingress")[0]["metadata"]["annotations"]
+    assert ann["alb.ingress.kubernetes.io/healthcheck-port"] == "4180"
+    assert ann["alb.ingress.kubernetes.io/healthcheck-path"] == "/ping"
+    assert "norn-central-users" not in text
+
+
+def test_users_secret_example_is_placeholders_only():
+    path = K8S / "base" / "secret-users-example.yaml"
+    text = path.read_text()
+    assert not re.search(r"scrypt\$\d+\$\d+\$\d+\$[A-Za-z0-9+/=_-]{8,}", text)
+    sec = _docs(path)[0]
+    assert sec["kind"] == "Secret" and sec["metadata"]["name"] == "norn-central-users"
+    users = yaml.safe_load(sec["stringData"]["users.yaml"])["users"]
+    assert all(u["password"].startswith("<") and u["password"].endswith(">") for u in users)
+    for kz in K8S.rglob("kustomization.yaml"):
+        assert "secret-users-example" not in kz.read_text(), kz
