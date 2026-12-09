@@ -35,6 +35,7 @@ class Ctx:
         self.console = Console(no_color=no_color, highlight=False)
         self.err = Console(stderr=True, no_color=no_color, highlight=False)
         self._inv: Inventory | None = None
+        self.declared_only = False  # --declared-only: ignore the estate (set by a command before it reads `inv`)
 
     @property
     def inv(self) -> Inventory:
@@ -45,7 +46,7 @@ class Ctx:
 
                 self._inv = install()
             else:
-                self._inv = load_inventory(self.inventory_path)
+                self._inv = load_inventory(self.inventory_path, declared_only=self.declared_only)
         return self._inv
 
     def emit(self, data: Any, verbose: bool = False) -> None:
@@ -174,15 +175,20 @@ def trace() -> None:
               help="Also write a path map: .html (interactive) or .svg (static).")
 @click.option("--open", "open_map", is_flag=True, help="Open the path map in a browser (writes a temp file if no --map).")
 @click.option("--with-evidence", is_flag=True, help="Keep raw device output (hop evidence) in the map. Do not share it.")
-@click.option("--no-learned", is_flag=True,
-              help="Use only the links declared in the inventory; ignore links learned by `norn topology crawl`.")
+@click.option("--declared-only", is_flag=True,
+              help="Use only what the inventory file declares: ignore links learned by `norn topology crawl` and "
+                   "everything in the estate (`norn discover run`).")
+@click.option("--no-learned", is_flag=True, hidden=True, help="Alias of --declared-only.")
 @pass_ctx
 def trace_run(ctx: Ctx, source: str, destination: str, port: int | None, protocol: str, source_port: int | None,
               application: str | None, user: str | None, start_at: str | None, max_hops: int,
               timeout: float | None, no_return_check: bool, with_return: bool, verbose: bool, map_file: str | None, open_map: bool,
-              with_evidence: bool, no_learned: bool) -> None:
+              with_evidence: bool, declared_only: bool, no_learned: bool) -> None:
     """Trace SOURCE -> DESTINATION across every device and cloud component on the path."""
     from norn.engine import Tracer
+
+    no_learned = declared_only or no_learned
+    ctx.declared_only = no_learned
 
     # Exit codes (D8): 0 REACHABLE/EXITED, 3 BLOCKED, 4 INCOMPLETE, 1 error, 2 usage; output.exit_code decides.
     flow = make_flow(source, destination, port, protocol, source_port, application, user)
@@ -730,6 +736,150 @@ def topology_clear(ctx: Ctx) -> None:
     ctx.emit({"Store": str(store.path), "Deleted": store.clear()})
 
 
+# ===== discover (auto-discovery, D29) ===============================================================
+@cli.group()
+def discover() -> None:
+    """Learn the estate (devices, networks, accounts, links) from the systems the inventory seeds (read-only).
+
+    Needs a `discovery:` section in the inventory (docs/autodiscovery-spec.md section 10). What is learned is saved in
+    the estate file; traces use it unless --declared-only. The inventory file itself is never written."""
+
+
+_ENTITY_KINDS = {"devices": "device", "networks": "network", "accounts": "account", "links": "link",
+                 "candidates": "candidate", "leads": "lead", "hostkeys": "hostkey"}
+
+
+def _cell_text(v: Any) -> Any:
+    if isinstance(v, (int, str)):
+        return v
+    if isinstance(v, dict):
+        return ", ".join(f"{a}: {b}" for a, b in v.items()) or "-"
+    return ", ".join(map(str, v)) or "-"
+
+
+def _age(now: float, then: float) -> int | None:
+    return int(now - then) if then else None
+
+
+@discover.command("run")
+@click.option("--dry-run", is_flag=True, help="Print every request discovery would send; send nothing, write nothing.")
+@click.option("--only", type=click.Choice(["aws", "panos", "cisco", "prisma", "links", "networks"]), multiple=True,
+              help="Only these parts (repeatable). aws = accounts + appliances, panos = Panorama + firewalls.")
+@pass_ctx
+def discover_run(ctx: Ctx, dry_run: bool, only: tuple[str, ...]) -> None:
+    """Ask the seeded systems what exists, resolve it against the saved estate, report the drift and save.
+
+    Exit 0 when every subject answered, 4 when one did not (what it knew before is kept), 1 on error."""
+    from norn.discovery.run import run_discovery
+
+    ctx.declared_only = True  # discovery compares against what is declared, never against its own earlier result
+    inv = ctx.inv
+    with ctx.status("discovering"):
+        summary = run_discovery(inv, only=list(only) or None, dry_run=dry_run)
+    if dry_run:
+        ctx.emit(summary.plan)
+        return
+    if ctx.output == "table":
+        ctx.emit([{"Item": k, "Value": _cell_text(v)} for k, v in summary.to_dict().items()])
+    else:
+        ctx.emit({**summary.to_dict(), "ReviewItems": summary.review})
+    for subject, why in sorted(summary.unanswered.items()):
+        ctx.err.print(f"[yellow]not answered:[/] {escape(subject)}: {escape(why)}")
+    for item in summary.review:
+        ctx.err.print(f"[yellow]needs review:[/] {escape(str(item.get('kind')))} {escape(str(item.get('key')))}: "
+                      f"{escape(str(item.get('why')))}")
+    sys.exit(summary.exit_code)
+
+
+@discover.command("show")
+@click.option("--entity", type=click.Choice(list(_ENTITY_KINDS)), default=None, help="Only this kind of entity.")
+@pass_ctx
+def discover_show(ctx: Ctx, entity: str | None) -> None:
+    """The saved estate: every entity with its state, age and the subjects that reported it."""
+    import time as _time
+
+    from norn.discovery.estate_store import estate_path, load_estate
+
+    estate = load_estate()
+    if estate is None:
+        ctx.err.print(f"no estate saved yet ({estate_path()}); run `norn discover run`")
+        ctx.emit([])
+        return
+    now = _time.time()
+    want = _ENTITY_KINDS.get(entity or "")
+    rows = []
+    for (kind, key), e in sorted(estate.entities.items()):
+        if want and kind != want:
+            continue
+        rows.append({"Kind": kind, "Key": key, "State": e.state, "AgeSeconds": _age(now, e.last_confirmed),
+                     "MissingRuns": e.missing_runs, "Sources": sorted(e.support), "Data": _plain(e.fact.data)})
+    ctx.emit(rows)
+
+
+def _plain(value: Any) -> Any:
+    from norn.discovery.estate import thaw
+
+    return thaw(value)
+
+
+@discover.command("diff")
+@click.option("--run", "back", type=click.IntRange(1, 50), default=1, show_default=True,
+              help="Which run: 1 is the last, 2 the one before it, and so on.")
+@pass_ctx
+def discover_diff(ctx: Ctx, back: int) -> None:
+    """What one run changed: added, changed, missing, gone and back entities, and what needs a person."""
+    from norn.discovery.estate_store import load_estate
+
+    estate = load_estate()
+    if estate is None or len(estate.drift) < back:
+        ctx.err.print("no such run in the estate; `norn discover run` first")
+        ctx.emit([])
+        return
+    rec = estate.drift[-back]
+    if ctx.output != "table":
+        ctx.emit(rec)
+        return
+    rows = []
+    for change in ("review", "added", "changed", "missing", "gone", "back"):
+        for it in rec[change]:
+            detail = it.get("why") or ", ".join(it.get("fields", [])) or it.get("state", "")
+            rows.append({"Change": change, "Kind": it.get("kind"), "Key": it.get("key"), "Detail": detail})
+    ctx.emit(rows)
+
+
+@discover.command("export")
+@pass_ctx
+def discover_export(ctx: Ctx) -> None:
+    """Print the effective inventory (declared plus learned) as YAML, to pin something by hand. Never writes a file."""
+    from norn.discovery.effective import export_document
+
+    doc = export_document(ctx.inv)
+    if ctx.output != "table":
+        ctx.emit(doc)
+        return
+    import yaml
+
+    sys.stdout.write(yaml.safe_dump(doc, sort_keys=False))
+
+
+@discover.command("clear")
+@click.option("--yes", is_flag=True, help="Do not ask first.")
+@pass_ctx
+def discover_clear(ctx: Ctx, yes: bool) -> None:
+    """Delete the saved estate (estate.json) only. The inventory and topology.json are never touched."""
+    from norn.discovery.estate_store import estate_path
+
+    path = estate_path()
+    if not yes:
+        click.confirm(f"Delete the estate {path}?", abort=True, err=True)
+    try:
+        path.unlink()
+        deleted = True
+    except FileNotFoundError:
+        deleted = False
+    ctx.emit({"Estate": str(path), "Deleted": deleted})
+
+
 # ===== cisco ====================================================================================
 @cli.group()
 def cisco() -> None:
@@ -1126,12 +1276,15 @@ def _serve(ctx: Ctx, port: int, open_browser: bool, verbose: bool, aws_map: bool
 @click.option("--aws-map/--no-aws-map", "aws_map", default=True, show_default=True,
               help="With AWS accounts in the inventory, read them (Describe calls only) at startup and draw the real VPCs, "
                    "subnets, hosts, gateways and load balancers. --no-aws-map shows the plain inventory view.")
+@click.option("--declared-only", is_flag=True,
+              help="Use only what the inventory file declares; ignore the estate learned by `norn discover run`.")
 @pass_ctx
-def serve_cmd(ctx: Ctx, port: int, open_browser: bool, verbose: bool, aws_map: bool) -> None:
+def serve_cmd(ctx: Ctx, port: int, open_browser: bool, verbose: bool, aws_map: bool, declared_only: bool) -> None:
     """Local web UI: topology, multi-packet flow animation, path maps, read-only device console.
 
     With --demo (or `norn demo serve`) it runs against the simulated Acme Corp lab.
     """
+    ctx.declared_only = declared_only
     _serve(ctx, port, open_browser, verbose, aws_map)
 
 

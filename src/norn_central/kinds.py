@@ -322,4 +322,9 @@ NOT_CARRIED: dict[str, str] = {
     "serve": "Norn Central is the server",
     "demo serve": "norn-central --demo replaces it",
     "demo scenarios": "demo lab data is reached through norn-central --demo, not as a job",
+    "discover run": "becomes the discover.run job in AD6 (docs/autodiscovery-spec.md section 11); not a job yet",
+    "discover show": "the Estate page reads the saved estate in AD6; no job needed",
+    "discover diff": "the Estate page shows the drift timeline in AD6; no job needed",
+    "discover export": "prints YAML for a person to paste; Norn Central never edits the inventory (C12)",
+    "discover clear": "deletes the estate file by hand on the CLI; not offered as a job",
 }

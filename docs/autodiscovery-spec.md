@@ -104,7 +104,8 @@ Leads and Candidates. Each entity carries:
 
 - **Provenance:** for each source, its kind and subject, the run id, and when it was seen. The digest-only rule of
   D18 applies: raw output is never stored.
-- **State:** `active`, `stale` (not confirmed for `ttl_fresh`), `missing` (its source answered and did not list it,
+- **State:** `active`, `stale` (not confirmed for two schedule intervals, 12 h by default; a learned link keeps
+  `links.ttl_fresh`, as in D18), `missing` (its source answered and did not list it,
   for fewer than `missing_runs` runs), or `gone` (missing for `missing_runs` runs; kept for `gone_days`, then
   dropped).
 - **first_seen, last_seen, last_confirmed** and the generation that last changed it.
@@ -478,7 +479,13 @@ save_estate(estate, path=None) -> None    # atomic, 0600, O_NOFOLLOW, size cap
 run_lock(path=None)                       # context manager: one run at a time (fcntl), DeviceError if held
 ```
 
-State rules (section 5): reported now means `active`; not confirmed for `links.ttl_fresh` means `stale`. If every
+State rules (section 5): reported now means `active`; not confirmed for `policy.fresh_for(kind)` (two schedule
+intervals; `links.ttl_fresh` for links) means `stale`. A state is also read as of the time it is used
+(`estate.state_now`, `usable(estate, kind, policy, now)`): the estate is read for hours after a run, so an active fact
+ages to stale or expired at trace time without waiting for the next run. `Entity.state_at` records when the state
+last changed (gone and expired entities are dropped `gone_days` after it). A subject that reports a fact always
+supports it; `covers` only limits the kinds a subject can mark absent. Each source module exposes `SOURCE`; `GROUPS`
+in `sources/__init__.py` maps the `--only` names to sources. If every
 subject in `support` answered without the fact, `missing_runs` grows by one and the entity is `missing` until it
 reaches `missing_runs` (the policy value), then `gone`. A subject that did not answer changes nothing. Not confirmed
 for `unconfirmed_days` (default 14) means `expired`. `gone` and `expired` entities are dropped after `gone_days`.

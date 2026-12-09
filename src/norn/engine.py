@@ -7,6 +7,7 @@ walk. `Clients` holds the lazily created, read-only connections one trace shares
 
 from __future__ import annotations
 
+import ipaddress
 import time
 from typing import Any, Callable
 
@@ -17,6 +18,7 @@ from norn.drivers import cisco_iosxe, panos, prisma
 from norn.errors import CancelToken, Cancelled, Deadline, NornError, ReadOnlyViolation
 from norn.inventory import Device, Inventory, LinkEnd
 from norn.models import Flow, Hop, Outcome, Status, TraceResult
+from norn.netutil import longest_match
 from norn.steps import AwsAt, DeviceAt, Egress, Position, PrismaAt, StepResult
 
 DEFAULT_MAX_HOPS = 64  # hops in the result (source, device, AWS component and link hops all count)
@@ -189,6 +191,12 @@ class Tracer:
             dev = self.inv.device(start_at)
             return DeviceAt(device=start_at), info(f"starting at {start_at} (--start-at)", self.device_location(dev))
         net = self.inv.network_for(flow.src)
+        if self.inv.unresolved_networks:  # learned networks whose gateway discovery could not tell (never guessed)
+            hit = longest_match(flow.src, self.inv.unresolved_networks)
+            if hit and (net is None or ipaddress.ip_network(hit).prefixlen > ipaddress.ip_network(net.prefix).prefixlen):
+                raise NornError(f"can't tell where {flow.src} lives: {hit} is connected on "
+                                f"{', '.join(self.inv.unresolved_networks[hit])} and discovery could not tell which is "
+                                "its gateway. Pass --start-at <device> with one of them.")
         if net:
             gw = self.inv.device(net.gateway)
             return (DeviceAt(device=net.gateway, vrf=net.vrf),
