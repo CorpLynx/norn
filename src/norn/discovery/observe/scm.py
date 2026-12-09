@@ -22,8 +22,9 @@ IKE_GATEWAYS = "/config/network/v1/ike-gateways"
 IPSEC_TUNNELS = "/config/network/v1/ipsec-tunnels"
 
 _KEEP: dict[str, tuple[str, ...]] = {
-    SERVICE_CONNECTIONS: ("name", "ipsec_tunnel"),
-    REMOTE_NETWORKS: ("name", "ipsec_tunnel"),
+    # `subnets` (prefix strings only) approved by the owner 2026-12-09 for auto-discovery (docs/autodiscovery-spec.md 6.4)
+    SERVICE_CONNECTIONS: ("name", "ipsec_tunnel", "subnets"),
+    REMOTE_NETWORKS: ("name", "ipsec_tunnel", "subnets"),
     IPSEC_TUNNELS: ("name", "auto_key"),
     IKE_GATEWAYS: ("name", "peer_address"),
 }
@@ -45,6 +46,9 @@ def keep_scm_fields(path: str, items: list[Any]) -> list[dict[str, Any]]:
             row["auto_key"] = {"ike_gateway": [{"name": g.get("name")} for g in gws if isinstance(g, dict)]}
         elif "auto_key" in row:
             row["auto_key"] = {}
+        if "subnets" in row:  # strings only: nothing nested can ride along
+            sn = row["subnets"]
+            row["subnets"] = [x for x in sn if isinstance(x, str)][:1000] if isinstance(sn, list) else []
         if "peer_address" in row:
             pa = row["peer_address"]
             row["peer_address"] = {"ip": pa.get("ip")} if isinstance(pa, dict) and "ip" in pa else {}

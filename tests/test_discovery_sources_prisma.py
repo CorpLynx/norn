@@ -25,9 +25,6 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("NORN_CACHE_DIR", str(tmp_path / "cache"))
     audit = tmp_path / "audit.log"
     monkeypatch.setenv("NORN_AUDIT_LOG", str(audit))
-    # The keep-list does not yet keep `subnets` (reported as a need); keep it here so the source can be tested.
-    monkeypatch.setitem(oscm._KEEP, oscm.SERVICE_CONNECTIONS, ("name", "ipsec_tunnel", "subnets"))
-    monkeypatch.setitem(oscm._KEEP, oscm.REMOTE_NETWORKS, ("name", "ipsec_tunnel", "subnets"))
     return audit
 
 
@@ -85,7 +82,7 @@ def test_bad_prefixes_are_dropped_with_a_note(monkeypatch):
         return out
     monkeypatch.setattr(ScmClient, "transport_override", odd)
     d = _facts(SOURCE.run(_ctx()))["service_connection:SC-US-East"]
-    assert d["prefixes"] == ["10.1.0.0/16"] and d["dropped"] == ["not-a-net", "7"]
+    assert d["prefixes"] == ["10.1.0.0/16"] and d["dropped"] == ["not-a-net"]  # 7 is cut by the keep-list (strings only)
 
 
 def test_no_pre_shared_key_anywhere(tmp_path, env):
@@ -118,3 +115,11 @@ def test_run_discovery_gives_the_effective_prisma_config(tmp_path):
 
 def test_result_type():
     assert isinstance(SOURCE.run(_ctx())[0], SubjectResult)
+
+
+def test_scm_keep_list_keeps_subnets_as_strings_only():
+    rows = [{"name": "sc", "ipsec_tunnel": "t", "subnets": ["10.0.0.0/8", {"x": "DEMO-PSK-SENTINEL-scm"}, 7],
+             "secret": "DEMO-PSK-SENTINEL-scm"}, {"name": "rn", "subnets": "10.1.0.0/16"}]
+    for path in (oscm.SERVICE_CONNECTIONS, oscm.REMOTE_NETWORKS):
+        kept = oscm.keep_scm_fields(path, rows)
+        assert kept == [{"name": "sc", "ipsec_tunnel": "t", "subnets": ["10.0.0.0/8"]}, {"name": "rn", "subnets": []}]

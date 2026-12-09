@@ -16,7 +16,8 @@ declares, and amends D5:
 - AWS accounts come from Organizations through a separate `NornOrgReader` role whose guard allows two calls, with the
   owners of Transit Gateway attachments as the fallback.
 - New read-only access G1-G11 (Cisco CDP/LLDP/inventory/HSRP/VRRP, `ec2:DescribeRegions`, three Direct Connect calls,
-  two Organizations calls) approved. The SCM Mobile Users endpoint was not: those pools stay declared.
+  two Organizations calls) approved. The SCM Mobile Users endpoint was not: those pools stay declared. The SCM
+  keep-list keeps `subnets` (prefix strings only) for service connections and remote networks (approved later).
 - What is learned is kept in an estate with provenance, states (active, stale, missing, gone) and drift between runs.
   Declared entries still win field by field and are never rewritten; `--declared-only` ignores the estate. A source
   that fails is never evidence that something is gone. Discovery never runs inside a trace.

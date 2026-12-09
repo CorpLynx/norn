@@ -345,6 +345,7 @@ devices: []                                  # optional now: anything here pins 
 | B | SSH host keys for discovered routers | **Pin on first use** inside the scope; first use is drift for review; a changed key is refused |
 | C | AWS accounts | **Organizations** through `NornOrgReader`, **Transit Gateway attachment owners** as the fallback |
 | D | New read-only access | **13.1 Cisco and 13.2 AWS approved. 13.3 SCM not approved**: Mobile Users IP pools stay declared |
+| E | SCM keep-list | **`subnets` kept** for service connections and remote networks (strings only), approved later the same day |
 
 The text of the options as they were put to the owner:
 
