@@ -396,3 +396,37 @@ def test_export_document(tmp_path):
     assert doc["aws"]["accounts"][0]["account_id"] == ACCT
     assert doc["prisma_access"]["remote_networks"]["networks"] == [{"name": "b", "prefixes": ["10.50.1.0/24"]}]
     assert export_document(declared(tmp_path)) == {}
+
+
+# ---- a declared device without a serial, matched by the address discovery logged in at ----------------------------
+def test_declared_router_without_serial_is_matched_by_its_host(tmp_path):
+    extra = "devices: [{name: core, platform: cisco_iosxe, host: 10.255.0.1}]\n"
+    router = dev("FDO1", "CORE-RTR1", platform="cisco_iosxe", mgmt="10.255.0.1", via="direct")
+    addr = Fact("address", "10.1.10.1@cisco:FDO1", {"ip": "10.1.10.1", "device": "cisco:FDO1", "interface": "Gi2",
+                                                    "vrf": None, "prefix_len": 24})
+    eff = effective_inventory(declared(tmp_path, extra), estate_of(router, addr))
+    assert list(eff.devices) == ["core"]                       # not a second, learned copy of the same router
+    assert eff.device_by_address("10.1.10.1")[0].name == "core"
+    assert "core" not in eff.learned and eff.disagreements == []
+
+
+def test_host_match_needs_one_declared_and_one_learned_device(tmp_path):
+    two = ("devices: [{name: a, platform: cisco_iosxe, host: 10.255.0.1},"
+           " {name: b, platform: cisco_iosxe, host: 10.255.0.1}]\n")
+    router = dev("FDO1", "core-rtr1", platform="cisco_iosxe", mgmt="10.255.0.1", via="direct")
+    eff = effective_inventory(declared(tmp_path, two), estate_of(router))
+    assert sorted(eff.devices) == ["a", "b", "core-rtr1"]      # never guessed: a learned device of its own
+    assert any("2 declared and 1 learned devices at 10.255.0.1" in d["why"] for d in eff.disagreements)
+    one = "devices: [{name: a, platform: cisco_iosxe, host: 10.255.0.1}]\n"
+    twins = (router, dev("FDO2", "core-rtr2", platform="cisco_iosxe", mgmt="10.255.0.1", via="direct"))
+    eff = effective_inventory(declared(tmp_path, one), estate_of(*twins))
+    assert sorted(eff.devices) == ["a", "core-rtr1", "core-rtr2"]
+
+
+def test_host_match_ignores_declared_devices_with_a_serial_or_another_platform(tmp_path):
+    extra = ("devices: [{name: a, platform: cisco_iosxe, host: 10.255.0.1, serial: OTHER},"
+             " {name: b, platform: panos, host: 10.255.0.2}]\n")
+    eff = effective_inventory(declared(tmp_path, extra), estate_of(
+        dev("FDO1", "r1", platform="cisco_iosxe", mgmt="10.255.0.1", via="direct"),
+        dev("FDO2", "r2", platform="cisco_iosxe", mgmt="10.255.0.2", via="direct")))
+    assert sorted(eff.devices) == ["a", "b", "r1", "r2"]

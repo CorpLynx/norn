@@ -50,6 +50,22 @@ def effective_inventory(declared: Inventory, estate: Estate | None, now: float |
                    learned=ctx.learned, disagreements=ctx.disagree)
 
 
+def _ip(value: Any) -> str | None:
+    try:
+        return str(ipaddress.ip_address(str(value).strip())) if value else None
+    except ValueError:
+        return None
+
+
+def device_names(inv: Inventory, estate: Estate, now: float | None = None) -> dict[str, str]:
+    """Device key (`panos:<serial>`, `cisco:<serial>`) -> the name the effective inventory gives that device, for pages
+    that list estate entries. `inv` may be declared or already effective: a device it holds keeps its name."""
+    ctx = _Build(inv, estate, time.time() if now is None else now)
+    ctx.accounts()
+    ctx.devices()
+    return dict(ctx.keymap)
+
+
 def common_name(hostnames: list[str]) -> str | None:
     """HA pair name: the longest common prefix of the two lower-case hostnames, trailing `-`, `_`, `.` removed, when
     that is at least 3 characters (`fw-dc1-a`, `fw-dc1-b` give `fw-dc1`)."""
@@ -126,12 +142,20 @@ class _Build:
             gid = min(serial, str(peer)) if peer and SERIAL.fullmatch(str(peer)) else serial
             groups.setdefault((platform, gid), []).append(ent)
         taken = set(self.devs)
+        by_mgmt: dict[str, set[tuple[str, str]]] = {}   # management address -> the learned groups that answered there
+        for gkey, members in groups.items():
+            for e in members:
+                m = _ip(e.fact.data.get("mgmt"))
+                if m:
+                    by_mgmt.setdefault(m, set()).add(gkey)
         for gkey in sorted(groups, key=lambda g: f"{KEY_PREFIX[g[0]]}:{g[1]}"):
             members = sorted(groups[gkey], key=lambda e: str(e.fact.data.get("serial") or e.fact.key))
             platform = gkey[0]
             serials = {str(e.fact.data.get("serial") or e.fact.key.split(":", 1)[-1]) for e in members}
             serials |= {str(e.fact.data["ha_peer"]) for e in members if e.fact.data.get("ha_peer")}
             declared = next((self.inv.device_by_serial(s) for s in sorted(serials) if self.inv.device_by_serial(s)), None)
+            if declared is None:
+                declared = self._declared_by_host(gkey, members, by_mgmt)
             if declared is not None:
                 name = declared.name
                 self._absorb(declared, members)
@@ -144,6 +168,22 @@ class _Build:
                 self.keymap[f"{KEY_PREFIX[platform]}:{s}"] = name
             for e in members:
                 self.keymap[e.fact.key] = name
+
+    def _declared_by_host(self, gkey: tuple[str, str], members: list[Entity],
+                          by_mgmt: dict[str, set[tuple[str, str]]]) -> Device | None:
+        """A declared device without a serial whose `host` is the address discovery logged in at and read this serial
+        from: the same connection target, so the same box (an inventory written by hand before discovery was turned on
+        names its routers by address). Only when exactly one declared device of the platform has that host and only this
+        learned device answered there; anything else is recorded for review, never guessed."""
+        platform = gkey[0]
+        for m in sorted({_ip(e.fact.data.get("mgmt")) for e in members} - {None}):
+            hits = [d for d in self.inv.devices.values() if d.platform == platform and not d.serial and _ip(d.host) == m]
+            if len(hits) == 1 and by_mgmt.get(m) == {gkey}:
+                return hits[0]
+            if hits:
+                self.note("device", members[0].fact.key,
+                          f"{len(hits)} declared and {len(by_mgmt.get(m, ()))} learned devices at {m}: not matched")
+        return None
 
     def _name(self, platform: str, minserial: str, members: list[Entity], taken: set[str]) -> str:
         hosts = [str(e.fact.data["hostname"]).lower() for e in members if e.fact.data.get("hostname")]

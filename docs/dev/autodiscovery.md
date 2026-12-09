@@ -135,7 +135,10 @@ has a `discovery:` section and an estate is saved, unless `declared_only=True`. 
 `--declared-only` on `trace run` and `serve`; `--no-learned` is an alias.
 
 - **Devices:**
-  - A declared device absorbs learned facts matched by serial; its own values win.
+  - A declared device absorbs learned facts matched by serial; its own values win. A declared device without a
+    serial is matched by its `host` when that is the one address the learned device was logged in at
+    (`_declared_by_host`), so turning discovery on for a hand-written inventory adds no duplicates. The golden test
+    checks this too (`migrated`).
   - A learned device is named from its lower-case hostname. If that is unsafe or taken, the name is
     `<platform>-<serial>`.
   - An HA pair (one fact per serial, `ha_peer` on both) is one device, named by the hostnames' common prefix

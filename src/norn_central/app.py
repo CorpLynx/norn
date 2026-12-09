@@ -38,6 +38,7 @@ log = logging.getLogger("norn_central.app")
 
 SUBDIRS = ("jobs", "routes", "topology", "cache", "locks", "audit")
 MAINTAIN_EVERY = 3600.0
+REFRESH_EVERY = 60.0  # how soon a finished discovery run reaches traces when none starts meanwhile
 AUDIT_TAIL = 8 * 1024 * 1024
 RECENT_RUNS = 100
 ENTITY_CAP = 2000       # entities per kind sent to the Estate page
@@ -109,6 +110,21 @@ def _epoch(text: str) -> float:
     return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
 
 
+def _entity_name(kind: str, key: str, data: dict[str, Any], names: dict[str, str]) -> str:
+    """A readable name for an estate row: the name traces use for a device, the prefix and VRF for a network."""
+    if kind in ("device", "appliance"):
+        return names.get(key) or str(data.get("hostname") or key).lower()
+    if kind == "address":
+        dev = str(data.get("device") or "")
+        return f"{data.get('ip') or key} on {names.get(dev, dev) or '?'}"
+    if kind == "network":
+        vrf = data.get("vrf")
+        return f"{data.get('prefix') or key.split('|')[0]}" + (f" vrf {vrf}" if vrf else "")
+    if kind == "vpc":
+        return str(data.get("vpc_id") or key)
+    return str(data.get("name") or data.get("hostname") or key)
+
+
 class CentralApp:
     """Everything behind the HTTP layer: Norn's `App`, the store, the job runner, the scheduler and (local mode)
     sessions. `server.py` calls these methods after authentication and the role check; the methods here do the
@@ -130,6 +146,8 @@ class CentralApp:
         slots = ",".join(f"{k}={v}" for k, v in cfg.device_slots.items())
         os.environ["NORN_DEVICE_SLOTS"] = slots
         os.environ["NORN_CACHE_DIR"] = str(data / "cache")
+        self._inv_lock = threading.Lock()
+        self._estate_sig = self._estate_signature()
         if demo:
             from norn.demo import lab
 
@@ -188,12 +206,19 @@ class CentralApp:
         self.store.close()
 
     def _maintain_loop(self) -> None:
+        next_maintain = 0.0
         while not self._stop.is_set():
+            if time.monotonic() >= next_maintain:
+                try:
+                    self.maintain()
+                except Exception:  # noqa: BLE001  retention trouble must not stop the server
+                    log.exception("retention pass failed")
+                next_maintain = time.monotonic() + MAINTAIN_EVERY
             try:
-                self.maintain()
-            except Exception:  # noqa: BLE001  retention trouble must not stop the server
-                log.exception("retention pass failed")
-            self._stop.wait(MAINTAIN_EVERY)
+                self.refresh_inventory()
+            except Exception:  # noqa: BLE001
+                log.exception("inventory refresh failed")
+            self._stop.wait(REFRESH_EVERY)
 
     def maintain(self, now: float | None = None) -> None:
         """Retention (spec 5): delete old traces and jobs with their directories, and surplus route snapshots."""
@@ -324,6 +349,10 @@ class CentralApp:
         elif not isinstance(run_id, str) or not RUN_ID_RE.fullmatch(run_id):
             raise BadRequest("id: 8-64 characters from A-Z a-z 0-9 _ -")
         body["id"] = run_id
+        try:
+            self.refresh_inventory()  # one stat; reloads only after a discovery run
+        except Exception:  # noqa: BLE001
+            log.exception("inventory refresh failed")
         limits = self.cfg.limits
         with self._runs_lock:
             if run_id in self._run_owner:
@@ -472,14 +501,16 @@ class CentralApp:
         with self._topo_lock:
             self.app.topology = annotate_addresses(merged, self.inv)
 
-    def _load_saved_map(self) -> None:
+    def _load_saved_map(self) -> bool:
         path = self.cfg.data_dir / "topology" / "aws-map.json"
         if path.is_symlink() or not path.is_file():
-            return
+            return False
         try:
             self.swap_topology(json.loads(path.read_text(encoding="utf-8")))
         except Exception:  # noqa: BLE001  a damaged saved map means the default view, not a failed start
             log.warning("could not load the saved AWS map; using the default view")
+            return False
+        return True
 
     # ---- routes (in-process, spec 3) -----------------------------------------------------------
     def snapshots(self) -> list[dict[str, Any]]:
@@ -561,9 +592,12 @@ class CentralApp:
         """The saved estate for the Estate page. Read from the same file the discovery jobs write (`estate_path()`:
         NORN_ESTATE, else the cache directory this process pointed NORN_CACHE_DIR at). States are as of now. Host keys
         are listed by address and fingerprint only: the key itself never leaves the file."""
+        from norn.discovery import leads as leads_store
+        from norn.discovery.effective import device_names
         from norn.discovery.estate import state_now, thaw
         from norn.discovery.estate_store import estate_path, load_estate
 
+        self.refresh_inventory()
         now = time.time() if now is None else now
         policy = getattr(self.inv, "discovery", None)
         out: dict[str, Any] = {"configured": policy is not None, "present": False,
@@ -575,6 +609,11 @@ class CentralApp:
             return out
         out.update(present=True, generation=estate.generation, run_id=estate.run_id, at=estate.at,
                    age=max(0.0, now - estate.at))
+        try:
+            names = device_names(self.inv, estate, now)
+        except Exception:  # noqa: BLE001  names are a convenience; the keys are still shown
+            log.exception("could not name estate devices")
+            names = {}
         own = {"hostkey", "candidate", "lead"}
         latest_changed = {(i.get("kind"), i.get("key")) for i in (estate.drift[-1]["changed"] if estate.drift else [])}
         for (kind, key), ent in sorted(estate.entities.items()):
@@ -598,10 +637,17 @@ class CentralApp:
                 continue
             rows = out["entities"].setdefault(kind, [])
             if len(rows) < ENTITY_CAP:
-                rows.append({"key": key, "name": str(data.get("hostname") or data.get("name")
-                                                     or data.get("account_id") or key),
+                rows.append({"key": key, "name": _entity_name(kind, key, data, names),
                              "state": state, "age": age, "last_confirmed": ent.last_confirmed,
                              "sources": sorted(ent.support), "data": data})
+        # leads a trace recorded since the last run: the next run visits them (inside the login scope)
+        saved = {row["address"] for row in out["leads"]}
+        for f in leads_store.open_leads():
+            if f.key not in saved:
+                d = thaw(f.data)
+                out["leads"].append({"address": f.key, "from": d.get("from"), "origin": d.get("origin"),
+                                     "at": d.get("at"), "state": "pending",
+                                     "age": max(0.0, now - float(d.get("at") or now))})
         for rec in reversed(estate.drift[-DRIFT_SHOWN:]):
             out["drift"].append({
                 "run_id": rec["run_id"], "at": rec["at"], "needs_review": bool(rec["review"]),
@@ -610,6 +656,45 @@ class CentralApp:
                 "missing": rec["missing"][:ITEM_CAP], "gone": rec["gone"][:ITEM_CAP], "back": rec["back"][:ITEM_CAP]})
         out["review"] = out["drift"][0]["review"] if out["drift"] else []
         return out
+
+    # ---- inventory refresh (auto-discovery) ----------------------------------------------------
+    def _estate_signature(self) -> tuple[int, int, int] | None:
+        from norn.discovery.estate_store import estate_path
+
+        try:
+            st = os.stat(estate_path())
+        except (OSError, ValueError):
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def refresh_inventory(self) -> bool:
+        """Pick up a discovery run that finished since the inventory was loaded (a Central job, partial or not, or a
+        run from the command line): when the saved estate changed, load the inventory again (declared + learned) and
+        rebuild the map. Traces already running keep the inventory they started with. A load that fails keeps the
+        current inventory and is retried only when the estate changes again. True when it reloaded."""
+        if self.demo or self.inv.discovery is None:
+            return False
+        sig = self._estate_signature()
+        with self._inv_lock:
+            if sig == self._estate_sig:
+                return False
+            self._estate_sig = sig
+            from norn.inventory import load_inventory
+
+            try:
+                inv = load_inventory(self.cfg.inventory)
+            except Exception:  # noqa: BLE001  a bad edit or estate must not take traces down
+                log.exception("could not reload the inventory after a discovery run; keeping the one loaded")
+                return False
+            self.inv = inv
+            self.app.inv = inv
+        if not self._load_saved_map():
+            from norn.web.topology import annotate_addresses, auto_topology
+
+            with self._topo_lock:
+                self.app.topology = annotate_addresses(auto_topology(inv), inv)
+        log.info("inventory reloaded after a discovery run")
+        return True
 
     # ---- admin ---------------------------------------------------------------------------------
     def schedules(self) -> list[dict[str, Any]]:

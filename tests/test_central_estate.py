@@ -82,7 +82,9 @@ def test_estate_api_shape_roles_and_escaping(srv):
     assert hdrs.getheader("Content-Security-Policy")
     assert d["present"] and d["generation"] == 1
     (row,) = d["entities"]["device"]
-    assert row["state"] == "active" and row["sources"] == ["s"] and row["name"] == EVIL   # raw JSON; the page escapes
+    assert row["state"] == "active" and row["sources"] == ["s"]
+    assert row["name"] == "panos-001"                  # an unsafe hostname never names a device (the trace name)
+    assert row["data"]["hostname"] == EVIL             # still sent raw in the JSON: the page escapes it
     assert "hostkey" not in d["entities"] and "lead" not in d["entities"]
     assert d["leads"][0]["address"] == "10.255.4.4" and d["candidates"][0]["seen_by"] == "cisco:1"
     (hk,) = d["hostkeys"]
@@ -123,3 +125,82 @@ def test_second_discovery_run_is_refused_cleanly(srv):
         assert srv.post("/api/jobs", "root", {"kind": "discover.run", "params": {"dry_run": True}})[0] == 202
     finally:
         srv.capp.store.update_job("busy1", state="failed", finished=time.time())
+
+
+# ---- names, pending leads, and picking up a finished discovery run ------------------------------------------------
+SEEDED = """
+defaults:
+  cisco_iosxe: {username_env: NORN_CISCO_USERNAME, password_env: NORN_CISCO_PASSWORD}
+discovery:
+  scope: {login_prefixes: [10.255.0.0/16]}
+devices:
+  - {name: r1, platform: cisco_iosxe, host: 10.255.0.1, addresses: [10.255.0.1]}
+"""
+
+
+def learned_estate(policy, now):
+    dev = Fact("device", "cisco:FDO1234X", {"platform": "cisco_iosxe", "hostname": "EDGE-1", "serial": "FDO1234X",
+                                            "mgmt": "10.255.0.9"})
+    addr = Fact("address", "10.255.9.1@cisco:FDO1234X", {"ip": "10.255.9.1", "device": "cisco:FDO1234X",
+                                                         "interface": "Gi1", "vrf": None, "prefix_len": 24})
+    net = Fact("network", "10.255.9.0/24|", {"prefix": "10.255.9.0/24", "vrf": None, "gateway": "cisco:FDO1234X"})
+    obs = tuple(Observed(f, "d") for f in (dev, addr, net))
+    return resolve(None, [SubjectResult("cisco:10.255.0.9", True, obs, ("device", "address", "network"))], policy, now,
+                   "run1")
+
+
+@pytest.fixture
+def seeded_app(tmp_path, monkeypatch):
+    from norn_central.config import demo_config
+
+    for name in ("NORN_CISCO_USERNAME", "NORN_CISCO_PASSWORD"):
+        monkeypatch.setenv(name, "x")
+    monkeypatch.setenv("NORN_ESTATE", str(tmp_path / "state" / "estate.json"))
+    monkeypatch.setenv("NORN_CACHE_DIR", str(tmp_path / "cache"))  # CentralApp overwrites it; restored afterwards
+    (tmp_path / "state").mkdir(mode=0o700)
+    inv = tmp_path / "inventory.yaml"
+    inv.write_text(SEEDED)
+    cfg = dataclasses.replace(demo_config(), data_dir=tmp_path / "central", inventory=inv, schedules=())
+    capp = CentralApp(cfg, demo=False, run_scheduler=False)
+    try:
+        yield capp
+    finally:
+        capp.close()
+
+
+def test_a_finished_discovery_run_reaches_traces_and_the_map(seeded_app):
+    capp = seeded_app
+    assert set(capp.inv.devices) == {"r1"} and capp.refresh_inventory() is False   # no estate yet, nothing to do
+    save_estate(learned_estate(capp.inv.discovery, time.time()), estate_path())
+    assert capp.refresh_inventory() is True
+    assert "edge-1" in capp.inv.devices and capp.app.inv is capp.inv
+    assert "edge-1" in {n["id"] for n in capp.app.topology["nodes"]}
+    assert capp.refresh_inventory() is False                                            # unchanged: one stat, no load
+
+
+def test_a_bad_reload_keeps_the_current_inventory(seeded_app, monkeypatch):
+    capp = seeded_app
+    before = capp.inv
+    save_estate(learned_estate(capp.inv.discovery, time.time()), estate_path())
+    monkeypatch.setattr("norn.inventory.load_inventory", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad")))
+    assert capp.refresh_inventory() is False and capp.inv is before and capp.app.inv is before
+    assert capp.refresh_inventory() is False                                            # not retried until it changes
+
+
+def test_demo_never_reloads(srv):
+    assert srv.capp.refresh_inventory() is False
+
+
+def test_estate_names_and_pending_leads(seeded_app):
+    from norn.discovery import leads
+
+    capp = seeded_app
+    save_estate(learned_estate(capp.inv.discovery, time.time()), estate_path())
+    assert leads.record("10.255.7.7", "r1")
+    view = capp.estate_view()
+    names = {kind: [r["name"] for r in rows] for kind, rows in view["entities"].items()}
+    assert names["device"] == ["edge-1"]                          # the name traces use, not the raw hostname
+    assert names["network"] == ["10.255.9.0/24"]                  # no stray "|" from the empty VRF
+    assert names["address"] == ["10.255.9.1 on edge-1"]
+    (lead,) = view["leads"]
+    assert lead["address"] == "10.255.7.7" and lead["state"] == "pending" and lead["from"] == "r1"

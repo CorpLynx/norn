@@ -94,7 +94,11 @@ no other device has it; otherwise `<platform>-<serial>` (`panos-013201000101`, `
 one device: its key uses the lower of the two serials, so a failover changes nothing. Its name is the two lower-case
 hostnames' longest common prefix with trailing `-`, `_` and `.` removed, when that is at least 3 characters (`fw-dc1-a`
 and `fw-dc1-b` give `fw-dc1`), else the lower serial's hostname. A declared device with the same identity keeps its
-declared name. Names are given in a fixed order (declared names first, then learned keys sorted), so they are stable
+declared name. Identity is the serial. A declared device without a serial is also the same device when its `host` is
+the management address discovery logged in at and read the serial from. That holds only when exactly one declared
+device of that platform has that host, and only one learned device answered there. Otherwise the two stay separate
+and the clash is recorded for review. This keeps an inventory written by hand (routers named by address) from gaining
+a learned copy of each router when discovery is turned on. Names are given in a fixed order (declared names first, then learned keys sorted), so they are stable
 between runs.
 
 ## 5. The estate model

@@ -21,6 +21,11 @@ declares, and amends D5:
 - What is learned is kept in an estate with provenance, states (active, stale, missing, gone) and drift between runs.
   Declared entries still win field by field and are never rewritten; `--declared-only` ignores the estate. A source
   that fails is never evidence that something is gone. Discovery never runs inside a trace.
+- A device's identity is its serial. A declared device without a serial is also matched by its `host`, when that is
+  the one address a single learned device was logged in at. Otherwise turning discovery on for a hand-written
+  inventory would add a learned copy of each router and make its addresses ambiguous (found while checking AD6).
+- Norn Central reloads its inventory when the saved estate changes: checked at each trace start and every minute.
+  A partial run (exit 4) or a run from the command line reaches Central's traces and map without a restart.
 
 ## D28. Norn Central signs people in with a name and password for the proof of concept (2026-12-09)
 
