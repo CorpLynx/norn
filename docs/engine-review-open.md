@@ -153,7 +153,8 @@ These break the spirit of hard rule 3 (never guess) in edge cases. Fix them firs
 
 ## 2. Audit trail and safety layer
 
-- **AssumeRole is never audited** (`drivers/aws.py` `AwsEnv.session`).
+- **Done (2026-12-09): AssumeRole is audited**, and a lock in `AwsEnv` means a role is assumed once even from
+  `find_eni`'s thread pool. Was: AssumeRole is never audited (`drivers/aws.py` `AwsEnv.session`).
   - The STS call runs outside `AwsEnv.call`, and the botocore hook logs only refusals. It is the one call that mints
     credentials.
   - Fix: log role ARN, session name, whether an external ID was used (never its value) and ok/error. Also add a lock

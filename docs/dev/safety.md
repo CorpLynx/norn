@@ -131,8 +131,9 @@ Rules:
   directory is never followed (`O_NOFOLLOW`).
 - **Refusals are logged once.** `audit.refused` marks the exception (`audited`), so a violation caught at the choke
   point and again higher up is one record.
-- **Every request path logs.** That includes the SCM token POST and Netmiko's login prep. Known gap (D24 open item):
-  the `sts:AssumeRole` call is guarded but not logged when it succeeds.
+- **Every request path logs.** That includes the SCM token POST, Netmiko's login prep and `sts:AssumeRole`, the one
+  call that mints credentials. Its record holds the role ARN, session name and duration, and whether an external ID
+  and the session policy were sent, never the external ID's value or the policy text (`AwsEnv._new_session`).
 - **Tests must set `NORN_AUDIT_LOG`.** Otherwise a test run writes to the developer's real log. `tests/conftest.py` sets
   a temporary path for the session and a per-test path in a fixture; a test that sets its own must keep that.
 

@@ -34,6 +34,7 @@ class _Boto3:
 def _env(external=None):
     env = object.__new__(aws.AwsEnv)
     env._sessions, env._clients = {}, {}
+    env._lock = __import__("threading").RLock()
     env._boto3, env.base = _Boto3, _Base()
     acct = AwsAccount("prod", "111111111111", ["us-east-1"], role_arn="arn:aws:iam::111111111111:role/r",
                       external_id_env=external)
@@ -76,6 +77,63 @@ def test_reassume_once_on_expired(monkeypatch):
     with pytest.raises(_Expired):
         env._boto_call("111111111111", "us-east-1", "describe_vpcs", "ec2", {})
     assert len(attempts) == 2 and len(env.base.sts.calls) == 2  # one retry, one re-assume
+
+
+def _records():
+    import json
+    import os
+    if not os.path.exists(os.environ["NORN_AUDIT_LOG"]):
+        return []
+    with open(os.environ["NORN_AUDIT_LOG"], encoding="utf-8") as f:
+        return [json.loads(line) for line in f if "sts.AssumeRole" in line]
+
+
+def test_assume_role_is_audited_without_secrets(monkeypatch):
+    monkeypatch.setattr(aws, "install_aws_guard", lambda s: s)
+    monkeypatch.setenv("EXT", "the-external-id-value")
+    before = len(_records())
+    env = _env("EXT")
+    env.session("111111111111")
+    env.session("111111111111")  # cached: no second call, no second record
+    recs = _records()[before:]
+    assert len(recs) == 1 and recs[0]["status"] == "ok" and recs[0]["device"] == "111111111111"
+    assert "arn:aws:iam::111111111111:role/r" in recs[0]["request"] and '"ExternalId": "set"' in recs[0]["request"]
+    assert "the-external-id-value" not in recs[0]["request"] and "ec2:DescribeVpcs" not in recs[0]["request"]
+
+
+def test_failed_assume_role_is_audited(monkeypatch):
+    monkeypatch.setattr(aws, "install_aws_guard", lambda s: s)
+    env = _env()
+
+    def boom(**kw):
+        raise RuntimeError("AccessDenied")
+
+    env.base.sts.assume_role = boom
+    before = len(_records())
+    with pytest.raises(aws.CredentialError):
+        env.session("111111111111")
+    recs = _records()[before:]
+    assert [r["status"] for r in recs] == ["error"] and '"ExternalId": "none"' in recs[0]["request"]
+
+
+def test_parallel_lookups_assume_a_role_once(monkeypatch):
+    import threading
+    import time
+    monkeypatch.setattr(aws, "install_aws_guard", lambda s: s)
+    env = _env()
+    slow = env.base.sts.assume_role
+
+    def assume(**kw):
+        time.sleep(0.05)  # widen the race window
+        return slow(**kw)
+
+    env.base.sts.assume_role = assume
+    threads = [threading.Thread(target=env.session, args=("111111111111",)) for _ in range(8)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    assert len(env.base.sts.calls) == 1
 
 
 def _inv(tmp_path, aws_yaml):

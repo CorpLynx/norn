@@ -309,4 +309,4 @@ The checklist in architecture.md applies. In more detail:
   could not answer and raises "config lookup incomplete" if no source found the entry (D24).
 - architecture.md says address objects resolve to their first IP. The code resolves only a single address; a pool, subnet or range
   raises (D24).
-- Known open items from D24 still true: `parse_cef` treats "no route" text as a discard route; AssumeRole is not audited.
+- Known open items from D24 still true: `parse_cef` treats "no route" text as a discard route. (AssumeRole is now audited; see safety.md.)

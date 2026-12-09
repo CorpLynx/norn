@@ -10,6 +10,7 @@ import json
 import os
 import re
 import socket
+import threading
 import warnings
 from importlib import resources
 from concurrent.futures import ThreadPoolExecutor
@@ -92,6 +93,8 @@ class AwsEnv:
         self.inv = inv
         self._sessions: dict[str, Any] = {}
         self._clients: dict[tuple[str, str, str], Any] = {}
+        # find_eni searches accounts from a thread pool: without this, two threads could assume the same role twice.
+        self._lock = threading.RLock()
         self._cache: dict[str, Any] = {}
         self.evidence: list[Evidence] = []
         self._backend = AwsEnv.backend_override(self) if AwsEnv.backend_override else None
@@ -128,9 +131,14 @@ class AwsEnv:
     def session(self, account_id: str) -> Any:
         """The boto3 session for an inventory account: AssumeRole with the packaged read-only policy as an inline
         session policy (so the session is read-only even if the role is not), else a named profile, else the base
-        identity. Every session gets the botocore before-call guard."""
-        if account_id in self._sessions:
+        identity. Every session gets the botocore before-call guard. The AssumeRole call is audited: it is the one
+        call that mints credentials."""
+        with self._lock:
+            if account_id not in self._sessions:
+                self._sessions[account_id] = self._new_session(account_id)
             return self._sessions[account_id]
+
+    def _new_session(self, account_id: str) -> Any:
         acct = self.account(account_id)
         if acct.role_arn:
             params = {"RoleArn": acct.role_arn, "RoleSessionName": session_name(), "DurationSeconds": ASSUME_DURATION}
@@ -142,10 +150,20 @@ class AwsEnv:
                 if not ext:
                     raise CredentialError(f"environment variable {acct.external_id_env} (external id) is not set")
                 params["ExternalId"] = ext
+            # What the audit trail may hold: never the external id's value or the policy text.
+            request = "sts.AssumeRole " + json.dumps({
+                "RoleArn": acct.role_arn, "RoleSessionName": params["RoleSessionName"],
+                "DurationSeconds": ASSUME_DURATION, "ExternalId": "set" if "ExternalId" in params else "none",
+                "Policy": "norn read-only session policy" if policy else "none"})
             try:
                 creds = self.base.client("sts", config=boto_config()).assume_role(**params)["Credentials"]
+            except ReadOnlyViolation as exc:
+                audit.refused(exc, "aws", account_id, request)
+                raise
             except Exception as exc:
+                audit.log("aws", account_id, request, "error")
                 raise CredentialError(f"assume role {acct.role_arn} failed: {exc}") from None
+            audit.log("aws", account_id, request, "ok")
             sess = self._boto3.Session(aws_access_key_id=creds["AccessKeyId"],
                                        aws_secret_access_key=creds["SecretAccessKey"],
                                        aws_session_token=creds["SessionToken"])
@@ -155,14 +173,15 @@ class AwsEnv:
             sess = self.base
         if sess is not self.base:  # the base already has its own guard; the strict one would refuse its web identity
             install_aws_guard(sess)
-        self._sessions[account_id] = sess
         return sess
 
     def client(self, account_id: str, region: str, service: str = "ec2") -> Any:
         key = (account_id, region, service)
-        if key not in self._clients:
-            self._clients[key] = self.session(account_id).client(service, region_name=region, config=boto_config())
-        return self._clients[key]
+        with self._lock:
+            if key not in self._clients:
+                self._clients[key] = self.session(account_id).client(service, region_name=region,
+                                                                     config=boto_config())
+            return self._clients[key]
 
     def call(self, account_id: str, region: str, op: str, service: str = "ec2", **params: Any) -> dict[str, Any]:
         """One read-only API call. `op` is the snake_case boto3 method; the allowlist is checked on its PascalCase API
@@ -199,8 +218,9 @@ class AwsEnv:
             if not (_retry and code in ("ExpiredToken", "ExpiredTokenException")):
                 raise
         # Session credentials expired: drop this account's session and clients, re-assume once.
-        self._sessions.pop(account_id, None)
-        self._clients = {k: v for k, v in self._clients.items() if k[0] != account_id}
+        with self._lock:
+            self._sessions.pop(account_id, None)
+            self._clients = {k: v for k, v in self._clients.items() if k[0] != account_id}
         return self._boto_call(account_id, region, op, service, params, _retry=False)
 
     def _boto_call_once(self, account_id: str, region: str, op: str, service: str,
