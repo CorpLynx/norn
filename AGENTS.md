@@ -10,6 +10,7 @@ and where to look next. Detail lives in `docs/`:
 | `docs/engine-review-open.md` | open findings from the 2026-12-04 engine review (what is still over-confident, audit gaps) |
 | `docs/decisions.md` | wondering why something is built the way it is (and before reversing it) |
 | `docs/discovery-spec.md` | building the topology crawler (`norn topology ...`); rationale is in `docs/topology-discovery-design.md` |
+| `docs/autodiscovery-spec.md` | changing auto-discovery (`norn discover ...`, the estate, the effective inventory): D29; it extends the crawler above to every component |
 | `docs/design-guide.md` | changing the web UI: colour, type, layout, components, motion (the UI is branded "Norn") |
 | `docs/routes-spec.md` | changing `norn routes` (every route table, searched offline); D25 records what was decided |
 | `docs/central-spec.md` | changing Norn Central (`src/norn_central/`, `deploy/`): the shared multi-user Norn; D27, rules C1-C13 below; password sign-in in section 16, Entra SAML plan in `docs/central-saml-plan.md` |

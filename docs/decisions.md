@@ -3,6 +3,24 @@
 Short records of choices made while building norn. Each one says why it was made, so a later
 change can be judged against the original reason. Newest first.
 
+## D29. Norn learns the estate; the inventory becomes seeds and scope (2026-12-09)
+
+The owner's goal is a tool that keeps its own picture of the network current instead of relying on a hand-written
+YAML that goes stale. Spec `docs/autodiscovery-spec.md`. It extends D18 from links to everything the inventory
+declares, and amends D5:
+- Norn contacts what an authoritative source names (Panorama's firewalls, AWS) and addresses inside the owner's
+  `discovery.scope.login_prefixes`. A CDP/LLDP neighbour is a lead, never a fact, and never a login outside that
+  scope. This replaces D18's "no login to a device the inventory does not name".
+- SSH host keys of discovered routers are pinned on first use, inside the scope only. The key is fetched alone before
+  any login, so credentials go only to the pinned key; first use is drift for review; a changed key is refused.
+- AWS accounts come from Organizations through a separate `NornOrgReader` role whose guard allows two calls, with the
+  owners of Transit Gateway attachments as the fallback.
+- New read-only access G1-G11 (Cisco CDP/LLDP/inventory/HSRP/VRRP, `ec2:DescribeRegions`, three Direct Connect calls,
+  two Organizations calls) approved. The SCM Mobile Users endpoint was not: those pools stay declared.
+- What is learned is kept in an estate with provenance, states (active, stale, missing, gone) and drift between runs.
+  Declared entries still win field by field and are never rewritten; `--declared-only` ignores the estate. A source
+  that fails is never evidence that something is gone. Discovery never runs inside a trace.
+
 ## D28. Norn Central signs people in with a name and password for the proof of concept (2026-12-09)
 
 The owner chose name and password for the proof of concept, with Entra to follow by SAML. Norn Central now checks
