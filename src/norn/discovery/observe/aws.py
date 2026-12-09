@@ -1,6 +1,6 @@
 """AWS Site-to-Site VPN facts and the field keep-list (docs/discovery-spec.md 6.3).
 
-`keep_fields` is the filter that must run on every DescribeVpnConnections / DescribeCustomerGateways answer before
+`keep_fields` is the filter that must run on every answer listed in KEEP (VPN, Direct Connect, Organizations) before
 anything else sees it: the per-run cache, Evidence, the audit log. It keeps only the listed keys, so a pre-shared
 key (`CustomerGatewayConfiguration`, `Options.TunnelOptions[].PreSharedKey`) or any field AWS adds later is dropped.
 drivers/aws.py applies it in `AwsEnv._boto_call_once`, so every caller sees only the kept fields.
@@ -33,6 +33,35 @@ KEEP: dict[tuple[str, str], dict[str, tuple[str, ...]]] = {
     ("ec2", "DescribeCustomerGateways"): {
         "": ("CustomerGateways", "NextToken"),
         "CustomerGateways[]": ("CustomerGatewayId", "IpAddress", "State"),
+    },
+    # Direct Connect (D29, G7-G9): no authKey, bgpPeers[].authKey or customerRouterConfig (BGP MD5 keys), no tags.
+    ("directconnect", "DescribeVirtualInterfaces"): {
+        "": ("virtualInterfaces", "nextToken"),
+        "virtualInterfaces[]": ("virtualInterfaceId", "virtualInterfaceName", "virtualInterfaceType",
+                                "virtualInterfaceState", "ownerAccount", "region", "connectionId", "location", "vlan",
+                                "asn", "amazonSideAsn", "addressFamily", "amazonAddress", "customerAddress",
+                                "directConnectGatewayId", "virtualGatewayId", "bgpPeers"),
+        "virtualInterfaces[].bgpPeers[]": ("bgpPeerId", "asn", "addressFamily", "amazonAddress", "customerAddress",
+                                           "bgpPeerState", "bgpStatus"),
+    },
+    ("directconnect", "DescribeDirectConnectGateways"): {
+        "": ("directConnectGateways", "nextToken"),
+        "directConnectGateways[]": ("directConnectGatewayId", "directConnectGatewayName", "amazonSideAsn",
+                                    "ownerAccount", "directConnectGatewayState"),
+    },
+    ("directconnect", "DescribeDirectConnectGatewayAttachments"): {
+        "": ("directConnectGatewayAttachments", "nextToken"),
+        "directConnectGatewayAttachments[]": ("directConnectGatewayId", "virtualInterfaceId", "virtualInterfaceRegion",
+                                              "virtualInterfaceOwnerAccount", "attachmentState", "attachmentType"),
+    },
+    # AWS Organizations (D29, G10-G11): no email addresses (Email, MasterAccountEmail).
+    ("organizations", "ListAccounts"): {
+        "": ("Accounts", "NextToken"),
+        "Accounts[]": ("Id", "Name", "Status", "State"),
+    },
+    ("organizations", "DescribeOrganization"): {
+        "": ("Organization",),
+        "Organization": ("Id", "MasterAccountId", "FeatureSet"),
     },
 }
 

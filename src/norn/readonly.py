@@ -71,6 +71,13 @@ _CISCO_DISCOVERY = tuple(re.compile(p) for p in (
     r"show ip interface brief",         # B3
     r"show interfaces Tunnel[0-9]{1,10}",  # B6
     r"show crypto session",             # B7: peers and status, not keys
+    # Auto-discovery (docs/autodiscovery-spec.md 13.1, D29, approved 2026-12-09). Neighbours are leads only; the
+    # crawler logs in to one only inside discovery.scope.login_prefixes.
+    r"show cdp neighbors detail",       # G1
+    r"show lldp neighbors detail",      # G2
+    r"show inventory",                  # G3: chassis serial when `show version` has none
+    r"show standby brief",              # G4: HSRP active router, the gateway of a shared subnet
+    r"show vrrp brief",                 # G5
 ))
 
 
@@ -205,12 +212,18 @@ _AWS_ALLOWED = frozenset(
         # Topology crawler A1/A2. DescribeVpnConnections returns pre-shared keys: AwsEnv.call passes every answer
         # through discovery.observe.aws.keep_fields before the cache, evidence or audit sees it.
         "DescribeVpnConnections", "DescribeCustomerGateways",
+        "DescribeRegions",  # G6: auto-discovery, the regions of each account (D29)
     )]
     # Elastic Load Balancing v2: botocore names this service "elbv2" (service_model.service_name); the IAM prefix
     # is "elasticloadbalancing". The guard uses the first, iam/norn-readonly-policy.json the second (D21).
     + [("elbv2", op) for op in (
         "DescribeLoadBalancers", "DescribeListeners", "DescribeTargetGroups", "DescribeTargetHealth",
         "DescribeTargetGroupAttributes", "DescribeLoadBalancerAttributes",
+    )]
+    # Direct Connect, auto-discovery G7-G9 (D29). DescribeVirtualInterfaces returns BGP keys (`authKey`,
+    # `bgpPeers[].authKey`, `customerRouterConfig`): AwsEnv.call cuts it to discovery.observe.aws.KEEP first.
+    + [("directconnect", op) for op in (
+        "DescribeVirtualInterfaces", "DescribeDirectConnectGateways", "DescribeDirectConnectGatewayAttachments",
     )]
 )
 # botocore service name -> IAM action prefix, for the services where they differ
@@ -280,4 +293,31 @@ def install_aws_base_guard(session: Any) -> Any:
                     unique_id="norn-base-identity-audit")
     events.register("after-call-error.sts.AssumeRoleWithWebIdentity", _aws_base_identity_failed,
                     unique_id="norn-base-identity-audit-error")
+    return session
+
+
+# AWS Organizations, auto-discovery G10-G11 (docs/autodiscovery-spec.md 6.1, D29 decision C). Only the session made
+# from the NornOrgReader role may call these, and that session may call nothing else: install_aws_org_guard is its
+# only guard. They are never on _AWS_ALLOWED, so no NornReadOnly session can call them. ListAccounts returns each
+# account's email address: AwsEnv.call cuts it to discovery.observe.aws.KEEP first.
+_AWS_ORG_ALLOWED = frozenset([("organizations", "ListAccounts"), ("organizations", "DescribeOrganization")])
+
+
+def check_aws_org_operation(service: str, operation: str) -> None:
+    if (service, operation) not in _AWS_ORG_ALLOWED:
+        raise ReadOnlyViolation(f"refusing AWS API call {service}:{operation} on the Organizations session")
+
+
+def _aws_before_call_org(model: Any = None, **_: Any) -> None:
+    service = getattr(getattr(model, "service_model", None), "service_name", "")
+    try:
+        check_aws_org_operation(service, getattr(model, "name", ""))
+    except ReadOnlyViolation as exc:
+        audit.refused(exc, "aws", "organizations", f"{service}:{getattr(model, 'name', '')}")
+        raise
+
+
+def install_aws_org_guard(session: Any) -> Any:
+    """The guard for the NornOrgReader session: Organizations ListAccounts and DescribeOrganization, nothing else."""
+    _events(session).register("before-call.*.*", _aws_before_call_org, unique_id="norn-org-guard")
     return session
