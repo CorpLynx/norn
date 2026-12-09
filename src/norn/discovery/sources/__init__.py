@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Any, Protocol
 
 from norn.discovery.estate import Estate, Fact, SubjectResult
 from norn.discovery.policy import DiscoveryPolicy
@@ -40,6 +40,7 @@ class RunContext:
     deadline: Deadline
     found: dict[str, list[Fact]] = field(default_factory=dict)  # facts reported so far this run, by kind
     leads: list[Fact] = field(default_factory=list)             # open leads (previous estate and traces)
+    shared: dict[str, Any] = field(default_factory=dict)        # per-run objects sources share (aws_common.aws_env)
 
 
 class Source(Protocol):
