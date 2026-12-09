@@ -61,6 +61,8 @@ Every Norn command has a home. "Job" means a subprocess `norn <args> -o json` bu
 | `inventory discover`, `panorama generate-inventory` | Admin: suggestions to download; never written to the inventory | admin | Jobs |
 | `topology show`, `topology diff` | Admin: Topology | viewer | Jobs |
 | `topology crawl`, `topology clear` | Admin: Topology; crawl also by schedule (off by default) | admin | Jobs |
+| `discover run` | Admin: "Run now"; schedule `discover` (from `discovery.schedule`, default 6h) when the inventory has a `discovery:` section | admin | Job `discover.run`; one at a time |
+| `discover show`, `discover diff` | Estate page (`GET /api/estate`) | viewer | In-process: reads the saved estate |
 | `routes collect` | Routes: "Collect now"; schedule `routes` (daily) | operator | Job `routes.collect`; each run becomes a snapshot |
 | `routes build` | Built automatically for every snapshot; opened at `/routes/<id>/page` | viewer | In-process: `norn.routes.render` |
 | `routes lookup`, `routes diff` | Routes page | viewer | In-process: `norn.routes.report`, `norn.routes.diff` |
@@ -130,6 +132,9 @@ schedules:
   - {name: topology, kind: topology.crawl, every: 1d, enabled: false}
 ```
 
+When the inventory has a `discovery:` section and no `discover.run` schedule is configured, Norn Central adds
+`{name: discover, kind: discover.run, every: <discovery.schedule>}` (D29).
+
 `config.load_config(path, *, demo) -> CentralConfig` (frozen dataclasses) raises `ConfigError` listing every problem.
 Startup checks, all fail closed (exit 1):
 - `public_url` is https and has no path (dev: `http://127.0.0.1:<port>` is allowed);
@@ -184,6 +189,7 @@ the table is denied.
 | `job.run` | by kind: each kind names its lowest role (section 8.4) | | |
 | `job.view` (own, shared), `job.cancel` (own), `job.share` (own) | yes | yes | all / any |
 | `routes.view`, `routes.lookup`, `routes.diff` | yes | yes | yes |
+| `estate.view` (the Estate page: learned entities, drift, candidates, leads, host-key fingerprints) | yes | yes | yes |
 | `routes.collect` | no | yes | yes |
 | `admin.*` (audit, schedules, config, topology refresh) | no | no | yes |
 
@@ -302,6 +308,7 @@ a guess by Norn Central.
 | `topology.diff` | viewer | `topology diff` | | 30 s |
 | `topology.crawl` | admin | `topology crawl [--device D ...] [--scope X] [--no-aws] [--no-prisma] [--force]` | | 1800 s |
 | `topology.clear` | admin | `topology clear` | | 30 s |
+| `discover.run` | admin | `discover run [--only G ...] [--dry-run]` (G: aws, panos, cisco, prisma, links, networks) | only?, dry_run? | `discovery.limits.timeout` + 60 s, else 1800 s |
 | `routes.collect` | operator | `routes collect --out-dir <job dir>/captures [--only N ...] [--platform X ...]` | only?, platforms? | 1800 s |
 
 Kinds with a text result (`panorama.generate-inventory`, `topology.show --as-inventory`) keep stdout as `text`, and

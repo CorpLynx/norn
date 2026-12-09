@@ -107,7 +107,7 @@ there is no default role and no default admin.
 
 | Action | viewer | operator | admin |
 |---|---|---|---|
-| pages, `me`, `kinds.list`, `trace.view`, `trace.share` (own), routes view, lookup, diff | yes | yes | yes |
+| pages, `me`, `kinds.list`, `trace.view`, `trace.share` (own), routes view, lookup, diff, `estate.view` | yes | yes | yes |
 | `trace.run`, `trace.cancel`, `map.evidence`, `routes.collect` (also pin) | no | yes | yes |
 | `console` | no | only if `console_operators` | yes |
 | `job.run` | by kind (`may_run`) | by kind | by kind |
@@ -214,7 +214,18 @@ itself: while its last job is queued or running the turn is skipped and the stat
 "skipped: server busy". Jobs run as the system identity (`system:scheduler`, admin) and are shared. `aws-map` is skipped
 when the inventory has no AWS accounts (`CentralApp._schedule_enabled`). "Run now" on the admin page calls `run_now`,
 which does not check `enabled`. Defaults when `schedules` is absent: `routes` daily 02:00, `aws-map` every 6h,
-`topology` (crawl) off.
+`topology` (crawl) off. With a `discovery:` section in the inventory, `discover` (`discover.run`) is added at
+`discovery.schedule` (`CentralApp._schedules_for_inventory`). A second `discover.run`, queued or "Run now", gets 409
+while one is queued or running; the estate's run lock also refuses it inside the subprocess.
+
+Auto-discovery (D29, [autodiscovery.md](autodiscovery.md)):
+- **Estate page:** `GET /api/estate` (`CentralApp.estate_view`) reads the saved estate, the same `estate_path()` the
+  jobs write. It returns states as of now, names as traces use them (`effective.device_names`), the drift timeline
+  (review items first), candidates, leads (pending ones from `leads.json` too) and host-key fingerprints, never the key.
+- **Inventory refresh:** `CentralApp.refresh_inventory` reloads the inventory and the Trace page's map when the
+  estate file changes. It checks once at each trace start and every minute in the maintenance thread, and stats one
+  file when nothing changed. So a scheduled, partial (exit 4) or command-line run reaches traces without a restart.
+  A failed reload keeps the current inventory.
 
 ## 8. Data directory layout
 
@@ -228,7 +239,7 @@ each 0700:
 | `jobs/<id>/` | one job's working directory: its `audit.jsonl` while running, `captures/` for route collection |
 | `routes/<job id>/` | a snapshot: `captures/` and `page.html` (0600) |
 | `topology/aws-map.json` | the last AWS map (0600) |
-| `cache/` | `NORN_CACHE_DIR`, shared by traces and jobs |
+| `cache/` | `NORN_CACHE_DIR`, shared by traces and jobs; with discovery: `estate.json`, `leads.json`, `known_hosts` |
 | `locks/` | device-slot lock files |
 | `audit/audit.log` | the main audit log, when `NORN_AUDIT_LOG` points here (the manifests do) |
 
