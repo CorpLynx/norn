@@ -551,6 +551,9 @@ function renderTopology(){
   let tags = "";
   const placed = [];   // link-end label boxes so far: a label that would overlap one moves further along its link
   const clash = (x, y, w, h) => placed.some(o => Math.abs(o.x - x) < (o.w + w) / 2 && Math.abs(o.y - y) < (o.h + h) / 2);
+  // each device's footprint: its tile and badge (from y-36) down to its model line (y+66), as wide as its widest line
+  const boxes = T.nodes.map(n => ({x: n.x, y: n.y + 15, w: Math.max(70, String(n.label || "").length * 7.2, String(n.sub || "").length * 6), h: 102}));
+  const onNode = (x, y, w, h) => boxes.some(o => Math.abs(o.x - x) < (o.w + w) / 2 && Math.abs(o.y - y) < (o.h + h) / 2);
   for (const l of T.links) {
     const a = S.nodes[l.a], b = S.nodes[l.b]; if (!a || !b) continue;
     const A = [a.x, a.y], B = [b.x, b.y], dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, uy = dy / len;
@@ -571,8 +574,13 @@ function renderTopology(){
       tags += `<text class="iflbl lod-mid" x="${x}" y="${y - 6}" text-anchor="middle">${esc(name)}</text>`;
       if (ip) tags += `<text class="ifip lod-near" x="${x}" y="${y + 12}" text-anchor="middle">${esc(ip)}</text>`;
     }
-    if (l.label) { const [mx, my] = along(0.5), w = l.label.length * 5.9 + 14;
-      tags += `<g class="lnklbl lod-mid"><rect x="${mx - w / 2}" y="${my - 9}" width="${w}" height="18" rx="9"/><text x="${mx}" y="${my + 4}" text-anchor="middle">${esc(l.label)}</text></g>`; }
+    // The link's own label pill sits mid-link unless that lands on a device (tile, name and model lines) or another label:
+    // then it slides along the link to the nearest clear spot, keeping the middle if nowhere is clear.
+    if (l.label) { const w = l.label.length * 5.9 + 14, h = 18;
+      let mx, my;
+      for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.27, 0.73]) { [mx, my] = along(t); if (!clash(mx, my, w, h) && !onNode(mx, my, w, h)) break; [mx, my] = along(0.5); }
+      placed.push({x: mx, y: my, w, h});
+      tags += `<g class="lnklbl lod-mid"><rect x="${mx - w / 2}" y="${my - 9}" width="${w}" height="${h}" rx="9"/><text x="${mx}" y="${my + 4}" text-anchor="middle">${esc(l.label)}</text></g>`; }
     tags += `</g>`;
   }
   s += `<g id="gtitles">${titles}</g><g id="ov"></g><g id="flow" pointer-events="none"></g><g id="tags" pointer-events="none">${tags}</g>`;

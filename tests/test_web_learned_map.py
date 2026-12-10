@@ -112,3 +112,10 @@ def test_a_stale_badge_is_dimmed_below_the_zoom_rule():
     # `#stage[data-lod=mid] .lod-mid{opacity:1}` outranks a class rule on the badge group itself, so dim its parts
     assert ".node.stale .badge rect,.node.stale .badge text{opacity:.55}" in html
     assert ".node.stale .badge{" not in html
+
+
+def test_a_link_label_steps_off_devices():
+    # The mid-link pill is checked against every device's footprint and slides along its link when it would cover one.
+    html = resources.files("norn.web").joinpath("static/app.html").read_text()
+    assert "const onNode = " in html
+    assert "!clash(mx, my, w, h) && !onNode(mx, my, w, h)" in html
