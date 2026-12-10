@@ -510,3 +510,30 @@ def test_audit_never_holds_keys_even_on_refusal(demo):
     with audit.mode("crawl"):
         with pytest.raises(ReadOnlyViolation):
             check_scm_endpoint("/config/identity/v1/secrets")
+
+
+def test_a_long_failure_reason_still_saves_and_loads(demo, tmp_path, monkeypatch):
+    # Real AWS error messages run past the store's 128-character limit; a run that saved one could not be read back.
+    from norn.discovery.crawl import _dx_gateway_attachments
+    from norn.discovery.store import RunRecord, StoreState
+
+    crawler = Crawler.__new__(Crawler)
+    crawler.clock, crawler.run_id = (lambda: 1.0), "r1"
+    why = crawler._unanswered("aws-dx:net/us-east-1", "aws", RuntimeError("x" * 400)).reason
+    assert len(why) <= 128
+    store = TopologyStore(_inventory(tmp_path, monkeypatch, drop_learnable=False), tmp_path / "topology.json")
+    store.save(StoreState(runs=[RunRecord("r1", 1.0, 2.0, [], {"aws-dx:net/us-east-1": why})]))
+    assert store.load().runs[0].subjects_failed == {"aws-dx:net/us-east-1": why}
+
+    # Direct Connect gateway attachments are asked per gateway and per interface (AWS refuses the bare call), once each
+    calls = []
+
+    class Env:
+        def call(self, acct, region, op, service=None, **kw):
+            calls.append(kw)
+            return {"directConnectGatewayAttachments": [{"directConnectGatewayId": "dxgw-1", "virtualInterfaceId": "vif-1"}]}
+    out = _dx_gateway_attachments(Env(), "111111111111", "us-east-1", {"virtualInterfaces": [{"virtualInterfaceId": "vif-1"}]},
+                                  {"directConnectGateways": [{"directConnectGatewayId": "dxgw-1"}]})
+    assert calls == [{"directConnectGatewayId": "dxgw-1"}, {"virtualInterfaceId": "vif-1"}]
+    assert len(out["directConnectGatewayAttachments"]) == 1
+    assert _dx_gateway_attachments(Env(), "1", "r", {}, {}) == {"directConnectGatewayAttachments": []}

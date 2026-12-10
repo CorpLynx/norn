@@ -68,6 +68,29 @@ class CrawlResult:
                 "Candidates": len(self.state.candidates), "Store": self.path}
 
 
+def _dx_gateway_attachments(env: Any, account_id: str, region: str, vifs: Any, gws: Any) -> dict[str, list]:
+    """DescribeDirectConnectGatewayAttachments, which AWS refuses without a gateway or virtual interface id: asked once
+    per gateway the account owns and once per virtual interface it owns (a gateway in another account), each
+    attachment kept once."""
+    asks = [("directConnectGatewayId", g.get("directConnectGatewayId"))
+            for g in (gws or {}).get("directConnectGateways") or [] if isinstance(g, dict)]
+    asks += [("virtualInterfaceId", v.get("virtualInterfaceId"))
+             for v in (vifs or {}).get("virtualInterfaces") or [] if isinstance(v, dict)]
+    out: list = []
+    seen: set[tuple[Any, Any]] = set()
+    for param, value in asks:
+        if not isinstance(value, str) or not value:
+            continue
+        part = env.call(account_id, region, "describe_direct_connect_gateway_attachments", service="directconnect",
+                        **{param: value})
+        for a in (part or {}).get("directConnectGatewayAttachments") or []:
+            key = (a.get("directConnectGatewayId"), a.get("virtualInterfaceId")) if isinstance(a, dict) else (id(a), None)
+            if key not in seen:
+                seen.add(key)
+                out.append(a)
+    return {"directConnectGatewayAttachments": out}
+
+
 class Crawler:
     """One crawl. run() reads the previous store, collects observations (Panorama, AWS regions and SCM in parallel, then
     devices with a small session pool), joins them, merges, saves and audits. Every subject is guarded: a failure of any
@@ -105,7 +128,7 @@ class Crawler:
         return provenance_factory(subject, self.run_id, self.clock())
 
     def _unanswered(self, subject: str, source: str, exc: BaseException) -> Unanswered:
-        reason = clean_text(f"{type(exc).__name__}: {exc}", 300)
+        reason = clean_text(f"{type(exc).__name__}: {exc}", 128)  # the link store keeps at most 128 characters
         return Unanswered(subject, source, reason, Provenance(source, subject, self.clock(), self.run_id, ""))
 
     def _guard(self, subject: str, source: str, fn: Callable[[], list[Observation]]) -> list[Observation]:
@@ -170,7 +193,7 @@ class Crawler:
                     dx = "directconnect"
                     vifs = env.call(acct.account_id, region, "describe_virtual_interfaces", service=dx)
                     gws = env.call(acct.account_id, region, "describe_direct_connect_gateways", service=dx)
-                    atts = env.call(acct.account_id, region, "describe_direct_connect_gateway_attachments", service=dx)
+                    atts = _dx_gateway_attachments(env, acct.account_id, region, vifs, gws)
                     tgw = env.call(acct.account_id, region, "describe_transit_gateway_attachments",
                                    Filters=[{"Name": "resource-type", "Values": ["direct-connect-gateway"]}])
                     return list(odx.direct_connect(acct.name, region, vifs, gws, atts, tgw, self._prov(subject),

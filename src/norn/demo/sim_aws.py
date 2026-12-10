@@ -189,6 +189,9 @@ class Backend:
                     and (not params.get("directConnectGatewayId")
                          or g["directConnectGatewayId"] == params["directConnectGatewayId"])]
             return {"directConnectGateways": copy.deepcopy(rows)}
+        if not params.get("directConnectGatewayId") and not params.get("virtualInterfaceId"):  # as AWS answers it
+            raise SimAwsError("DirectConnectClientException: Either a Direct Connect Gateway ID or Virtual Interface ID "
+                              "must be set")
         rows = [a for a in m["dx_gateway_attachments"] if a["virtualInterfaceOwnerAccount"] == account
                 or any(g["ownerAccount"] == account and g["directConnectGatewayId"] == a["directConnectGatewayId"]
                        for g in m["dx_gateways"])]
