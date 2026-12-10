@@ -63,7 +63,7 @@ def test_infrastructure_nodes_and_links(inv: Any) -> None:
     assert len(by_kind(t, "vpce")) == 1 and "internet" in ids and by_kind(t, "igw")
     pairs = {frozenset((lk["a"], lk["b"])) for lk in t["links"]}
     tgw, nlb, ep = by_kind(t, "tgw")[0]["id"], by_kind(t, "nlb")[0]["id"], by_kind(t, "vpce")[0]["id"]
-    assert sum(1 for lk in t["links"] if tgw in (lk["a"], lk["b"])) == 3  # three VPC attachments
+    assert sum(1 for lk in t["links"] if tgw in (lk["a"], lk["b"]) and lk.get("kind") == "attachment") == 3  # three VPC attachments
     assert frozenset((ep, nlb)) in pairs  # endpoint -> its service NLB
     assert any(nlb in p and any(n["kind"] == "host" and n["id"] in p for n in t["nodes"]) for p in pairs)  # NLB -> target
     igw = by_kind(t, "igw")[0]["id"]
@@ -435,3 +435,100 @@ def test_find_list_shows_whole_box_names_and_ranks_boxes_first(inv: Any) -> None
             assert "…" not in g["full"] and g["full"].split(" · ")[-1] in " ".join(g["cidrs"]) + " " + g["label"]
     page = (ROOT / "src" / "norn" / "web" / "static" / "app.html").read_text()
     assert "h.g.full || h.g.label" in page and "rank(a) - rank(b)" in page
+
+
+# ---- VPC peering and Site-to-Site VPN ----------------------------------------------------------
+def _pcx(pid: str, a: str, b: str, state: str = "active", b_owner: str = "999999999999") -> dict[str, Any]:
+    return {"VpcPeeringConnectionId": pid, "Status": {"Code": state},
+            "RequesterVpcInfo": {"VpcId": a, "OwnerId": "111111111111", "Region": "us-east-1", "CidrBlock": "10.1.0.0/16"},
+            "AccepterVpcInfo": {"VpcId": b, "OwnerId": b_owner, "Region": "us-east-1", "CidrBlock": "10.2.0.0/16"}}
+
+
+def _build(inv: Any, regions: list[aws_map.Region]) -> dict[str, Any]:
+    return aws_map.build_map(inv, regions)
+
+
+def test_peering_between_two_drawn_vpcs_is_one_link(inv: Any) -> None:
+    a, b = "vpc-00000000000000a01", "vpc-00000000000000b02"
+    regs = _regions(inv, [("us-east-1", [_vpc(a, "us-east-1"), _vpc(b, "us-east-1")])], pcx=[_pcx("pcx-1", a, b)])
+    regs += _regions(inv, [("us-west-2", [])], pcx=[_pcx("pcx-1", a, b)])  # the other side reports it too
+    t = _build(inv, regs)
+    links = [lk for lk in t["links"] if lk.get("kind") == "peering"]
+    assert len(links) == 1 and {links[0]["a"], links[0]["b"]} == {f"vpc-router-{a}", f"vpc-router-{b}"}
+    assert links[0]["label"] == "peering"
+    router = next(n for n in t["nodes"] if n["id"] == f"vpc-router-{a}")
+    sec = next(s for s in router["detail"] if s["title"] == "Peering")
+    assert sec["rows"][0][0] == "pcx-1" and b in sec["rows"][0][1] and "10.2.0.0/16" in sec["rows"][0][1]
+
+
+def test_peering_state_in_label_and_deleted_draws_nothing(inv: Any) -> None:
+    a, b = "vpc-00000000000000a01", "vpc-00000000000000b02"
+    vpcs = [_vpc(a, "us-east-1"), _vpc(b, "us-east-1")]
+    t = _build(inv, _regions(inv, [("us-east-1", vpcs)], pcx=[_pcx("pcx-1", a, b, "pending-acceptance")]))
+    assert [lk["label"] for lk in t["links"] if lk.get("kind") == "peering"] == ["peering · pending-acceptance"]
+    for state in ("deleted", "rejected", "failed", "expired"):
+        t = _build(inv, _regions(inv, [("us-east-1", vpcs)], pcx=[_pcx("pcx-1", a, b, state)]))
+        assert not [lk for lk in t["links"] if lk.get("kind") == "peering"]
+        assert not [n for n in t["nodes"] if n["id"].startswith("peer-")]
+
+
+def test_peering_to_an_undrawn_vpc_adds_a_peer_node(inv: Any) -> None:
+    a, far = "vpc-00000000000000a01", "vpc-0000000000000ff09"
+    t = _build(inv, _regions(inv, [("us-east-1", [_vpc(a, "us-east-1")])], pcx=[_pcx("pcx-9", a, far)]))
+    n = next(n for n in t["nodes"] if n["id"] == f"peer-{far}")
+    assert n["label"] == "Peer VPC" and n["kind"] == "vpc-router" and n["ids"] == [far, "pcx-9"]
+    assert far in n["sub"] and "999999999999" in n["sub"] and "us-east-1" in n["sub"] and n["detail"]
+    assert "x" in n and "y" in n
+    assert [(lk["a"], lk["b"], lk["kind"]) for lk in t["links"] if lk.get("kind") == "peering"] == [(f"vpc-router-{a}", n["id"], "peering")]
+
+
+def _vpn_regions(inv: Any, statuses: list[str]) -> list[aws_map.Region]:
+    v = "vpc-00000000000000a01"
+    tg = {"TransitGatewayId": "tgw-0abc", "State": "available", "OwnerId": inv.aws_accounts[0].account_id}
+    vpn = {"VpnConnectionId": "vpn-0111", "CustomerGatewayId": "cgw-0222", "TransitGatewayId": "tgw-0abc", "State": "available",
+           "Type": "ipsec.1",
+           "VgwTelemetry": [{"OutsideIpAddress": f"203.0.113.{i + 1}", "Status": s} for i, s in enumerate(statuses)]}
+    return _regions(inv, [("us-east-1", [_vpc(v, "us-east-1")])], tgws=[tg], vpns=[vpn], cgws=[
+        {"CustomerGatewayId": "cgw-0222", "IpAddress": "198.51.100.10", "State": "available"}],
+        tgw_atts=[{"TransitGatewayAttachmentId": "tgw-attach-0333", "TransitGatewayId": "tgw-0abc", "ResourceType": "vpn",
+                   "ResourceId": "vpn-0111", "State": "available"}])
+
+
+def test_tgw_vpn_draws_customer_gateway_and_link(inv: Any) -> None:
+    t = _build(inv, _vpn_regions(inv, ["DOWN", "DOWN"]))
+    cgw = next(n for n in t["nodes"] if n["id"] == "cgw-0222")
+    assert cgw["label"] == "Customer gateway" and cgw["sub"] == "198.51.100.10" and cgw["kind"] == "router"
+    assert cgw["ids"] == ["cgw-0222", "vpn-0111"] and cgw["addrs"] == [{"if": "cgw-0222", "ip": "198.51.100.10"}]
+    text = json.dumps(cgw["detail"])
+    assert "tgw-0abc (tgw-attach-0333)" in text and "203.0.113.1" in text and "ipsec.1" in text
+    assert not any(w in text.lower() for w in ("presharedkey", "pre_shared", "configuration"))
+    vpn_rows = next(s for s in cgw["detail"] if s["title"] == "VPN vpn-0111")["rows"]
+    assert ["203.0.113.1", "DOWN"] in vpn_rows and ["203.0.113.2", "DOWN"] in vpn_rows
+    lk = next(lk for lk in t["links"] if lk.get("kind") == "vpn")
+    assert {lk["a"], lk["b"]} == {"tgw-0abc", "cgw-0222"}
+    assert lk["label"] == "VPN · 0/2 tunnels up" and lk["oper"] == "down"
+    acct = next(n for n in t["nodes"] if n["id"] == f"aws-{inv.aws_accounts[0].account_id}")
+    assert ["Site-to-Site VPNs", "1"] in acct["detail"][0]["rows"]
+    inet_row = [g for g in t["groups"] if g["kind"] == "aws"]
+    assert all(cgw["y"] + 40 < g["y"] for g in inet_row)
+
+
+def test_tgw_vpn_with_one_tunnel_up(inv: Any) -> None:
+    t = _build(inv, _vpn_regions(inv, ["UP", "DOWN"]))
+    lk = next(lk for lk in t["links"] if lk.get("kind") == "vpn")
+    assert lk["label"] == "VPN · 1/2 tunnels up" and lk["oper"] == "up"
+
+
+def test_deleted_vpn_draws_nothing(inv: Any) -> None:
+    regs = _vpn_regions(inv, ["DOWN"])
+    regs[0].d["vpns"][0]["State"] = "deleted"
+    t = _build(inv, regs)
+    assert not [n for n in t["nodes"] if n["id"] == "cgw-0222"] and not [lk for lk in t["links"] if lk.get("kind") == "vpn"]
+
+
+def test_page_has_the_down_class_and_link_styles() -> None:
+    html = (ROOT / "src/norn/web/static/app.html").read_text(encoding="utf-8")
+    assert '${l.oper === "down" ? " down" : ""}' in html
+    for rule in (".link.vpn line,.link.vpn path{stroke-dasharray:7 5}", ".link.peering line,.link.peering path{stroke:#6f86b3}",
+                 ".link.down line,.link.down path{opacity:.6}"):
+        assert rule in html

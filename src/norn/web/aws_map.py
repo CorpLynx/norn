@@ -68,7 +68,7 @@ class Region:
 def _read_region(env: AwsEnv, acct: str, region: str, progress: Progress | None) -> Region:
     r = Region(acct, region)
     # The reads shared with `norn routes` (one reader, D25). Any failure is reported on the map, never fatal.
-    reading = aws_read.read(env, acct, region, ("security_groups", "instances"))
+    reading = aws_read.read(env, acct, region, ("security_groups", "instances", "peering", "vpn"))
 
     def get(op: str, key: str, service: str = "ec2", **params: Any) -> list[dict[str, Any]]:
         return reading.get(op, key, env, service=service, **params)
@@ -78,6 +78,9 @@ def _read_region(env: AwsEnv, acct: str, region: str, progress: Progress | None)
                      ("TransitGateways", "tgws"), ("TransitGatewayAttachments", "tgw_atts"),
                      ("TransitGatewayVpcAttachments", "tgw_vpc_atts")):
         r.d[out] = reading.data[key]
+    # Peering and Site-to-Site VPN. The VPN answers were already cut to the KEEP fields by AwsEnv.call (no key, no tags).
+    for key, out in (("VpcPeeringConnections", "pcx"), ("VpnConnections", "vpns"), ("CustomerGateways", "cgws")):
+        r.d[out] = reading.data.get(key, [])
     # DescribeInstances is used only for each instance's Name tag and state (D22): the reader keeps nothing else.
     r.d["instances"] = [{"InstanceId": i.get("InstanceId"), "State": i["State"]["Name"], "Name": _name(i)}
                         for i in reading.data["Instances"]]
@@ -219,6 +222,8 @@ class _Build:
         self.tgw_nodes: dict[str, dict[str, Any]] = {}
         self.account_regions: dict[str, list[Region]] = defaultdict(list)
         self.n_instances = 0
+        self.cgw_nodes: list[dict[str, Any]] = []
+        self.vpn_count: dict[str, int] = defaultdict(int)  # account -> Site-to-Site VPNs it reported (not deleted)
 
     # -- helpers
     def add(self, node: dict[str, Any]) -> dict[str, Any]:
@@ -252,6 +257,8 @@ class _Build:
         self.read_gateways()
         self.read_nlbs()
         self.read_tgws()
+        self.read_peering()
+        self.read_vpns()
         self.place_devices()
 
     def read_vpcs(self) -> None:
@@ -627,6 +634,108 @@ class _Build:
                 if a.get("ResourceType") == "vpc" and a.get("ResourceId") in self.vpcs:
                     self.link(self.vpcs[a["ResourceId"]]["router"], tid, kind="attachment")
 
+    def read_peering(self) -> None:
+        """VPC peering connections: one per id (both sides may report it), a link between the two VPC routers, or to a
+        "Peer VPC" node when only one end is drawn."""
+        seen: dict[str, tuple[Region, dict[str, Any]]] = {}
+        for r in self.regions:
+            for p in r.d.get("pcx", []):
+                if p.get("VpcPeeringConnectionId"):
+                    seen.setdefault(p["VpcPeeringConnectionId"], (r, p))
+        sections: dict[str, list[list[str]]] = defaultdict(list)  # VPC id -> "Peering" rows
+        for pid, (_r, p) in sorted(seen.items()):
+            state = _s((p.get("Status") or {}).get("Code"), 40)
+            if state in ("deleted", "rejected", "failed", "expired"):
+                continue
+            ends = [p.get("RequesterVpcInfo") or {}, p.get("AccepterVpcInfo") or {}]
+            drawn = [i for i in ends if i.get("VpcId") in self.vpcs]
+            if not drawn:
+                continue
+            label = "peering" if state in ("active", "") else f"peering · {state}"
+            for mine, other in ((ends[0], ends[1]), (ends[1], ends[0])):
+                vid = mine.get("VpcId")
+                if vid not in self.vpcs:
+                    continue
+                ovid = _s(other.get("VpcId"), 40)
+                owner = _s(other.get("OwnerId"), 20)
+                where = _s(other.get("Region"), 30) or "unknown region"
+                sections[vid].append([pid, _s(f"{ovid} ({_s(other.get('CidrBlock'), 43) or 'no CIDR'}) · {self.acct_name(owner) if owner else 'unknown owner'}"
+                                              f" · {where} · {state}", 200)])
+            if len(drawn) == 2:
+                self.link(self.vpcs[ends[0]["VpcId"]]["router"], self.vpcs[ends[1]["VpcId"]]["router"], kind="peering", label=label)
+                continue
+            mine, other = (ends[0], ends[1]) if ends[0].get("VpcId") in self.vpcs else (ends[1], ends[0])
+            ovid = _s(other.get("VpcId"), 40)
+            if not ovid:
+                continue
+            owner = _s(other.get("OwnerId"), 20)
+            owner_name = self.acct_name(owner) if owner else "unknown owner"
+            where = _s(other.get("Region"), 30) or "unknown region"
+            nid = f"peer-{ovid}"
+            row = [pid, f"peering · {state}"]
+            if nid in self.nodes:
+                self.nodes[nid]["ids"].append(pid)
+                self.nodes[nid]["detail"][0]["rows"].append(row)
+            else:
+                self.add({"id": nid, "label": "Peer VPC", "sub": _s(f"{ovid} · {owner_name} · {where}", 80), "kind": "vpc-router",
+                          "ids": [ovid, pid],
+                          "detail": [{"title": "Peer VPC", "rows": [["id", ovid], ["account", f"{owner_name} ({owner})" if owner else owner_name],
+                                                                    ["region", where], ["CIDR", _s(other.get("CidrBlock"), 43) or "unknown"], row]}]})
+            self.link(self.vpcs[mine["VpcId"]]["router"], nid, kind="peering", label=label)
+        for vid, rows in sections.items():
+            self.nodes[self.vpcs[vid]["router"]].setdefault("detail", []).append({"title": "Peering", "rows": rows})
+
+    def read_vpns(self) -> None:
+        """Site-to-Site VPNs: a customer gateway node per gateway in use. A Transit Gateway VPN is linked from its Transit
+        Gateway. A virtual-private-gateway VPN gets the customer gateway node and its detail but no link: the VGW is not
+        drawn as a node, and tying it to a VPC router is not required here."""
+        vpns: dict[str, tuple[str, dict[str, Any]]] = {}
+        cgws: dict[str, dict[str, Any]] = {}
+        atts: dict[str, dict[str, Any]] = {}
+        for r in self.regions:
+            for c in r.d.get("cgws", []):
+                if c.get("CustomerGatewayId"):
+                    cgws.setdefault(c["CustomerGatewayId"], c)
+            for a in r.d.get("tgw_atts", []):
+                if a.get("ResourceType") == "vpn" and a.get("ResourceId"):
+                    atts.setdefault(a["ResourceId"], a)
+            for v in r.d.get("vpns", []):
+                if v.get("VpnConnectionId") and v.get("State") not in ("deleted", "deleting"):
+                    vpns.setdefault(v["VpnConnectionId"], (r.acct, v))
+        by_cgw: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for vid, (acct, v) in sorted(vpns.items()):
+            self.vpn_count[acct] += 1
+            if v.get("CustomerGatewayId"):
+                by_cgw[v["CustomerGatewayId"]].append(v)
+        for cid, items in sorted(by_cgw.items()):
+            c = cgws.get(cid) or {}
+            ip = _s(c.get("IpAddress"), 45)
+            detail: list[dict[str, Any]] = [{"title": "Customer gateway", "rows": [["id", cid], ["address", ip or "unknown"],
+                                                                                 ["state", _s(c.get("State")) or "unknown"]]}]
+            per_tgw: dict[str, list[int]] = {}  # tgw id -> [tunnels up, tunnels]
+            for v in items:
+                tun = [t for t in v.get("VgwTelemetry") or [] if isinstance(t, dict)]
+                up = sum(1 for t in tun if t.get("Status") == "UP")
+                tgw = v.get("TransitGatewayId")
+                if tgw:
+                    att = atts.get(v["VpnConnectionId"], {}).get("TransitGatewayAttachmentId")
+                    target = _s(tgw) + (f" ({_s(att)})" if att else "")
+                else:
+                    target = _s(v.get("VpnGatewayId")) or "none"
+                rows = [["state", _s(v.get("State")) or "unknown"], ["type", _s(v.get("Type")) or "unknown"], ["attached to", target]]
+                rows += [[_s(t.get("OutsideIpAddress"), 45) or "?", "UP" if t.get("Status") == "UP" else "DOWN"] for t in tun]
+                detail.append({"title": f"VPN {_s(v['VpnConnectionId'], 40)}", "rows": rows})
+                if tgw in self.tgw_nodes:
+                    tally = per_tgw.setdefault(tgw, [0, 0])
+                    tally[0] += up
+                    tally[1] += len(tun)
+            node = self.add({"id": cid, "label": "Customer gateway", "sub": ip, "kind": "router",
+                             "ids": [cid] + [v["VpnConnectionId"] for v in items],
+                             "addrs": [{"if": cid, "ip": ip}] if ip else [], "detail": detail})
+            self.cgw_nodes.append(node)
+            for tgw, (up, n) in sorted(per_tgw.items()):
+                self.link(tgw, cid, kind="vpn", label=f"VPN · {up}/{n} tunnels up", oper="up" if up else "down")
+
     def place_devices(self) -> None:
         """Inventory devices that are EC2 instances take over the instance's node (and all its ENIs)."""
         for d in self.inv.devices.values():
@@ -788,7 +897,7 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
     cursor_x = 30
     # The Internet node gets a row of its own above the accounts, centred over the internet gateways, so its links rise
     # out of each VPC instead of crossing every account to a node at the far right.
-    top_y = 30 + (INET_ROW if "internet" in b.nodes else 0)
+    top_y = 30 + (INET_ROW if "internet" in b.nodes or b.cgw_nodes else 0)
     acct_layout: list[dict[str, Any]] = []
     tgw_owner_acct = {}
     for tid, tn in b.tgw_nodes.items():
@@ -822,6 +931,7 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
                                                                       ["VPCs read", str(n_vpc)]]}]
         nlb_n = sum(len(r.nlb) for r in regs)
         det[0]["rows"].append(["Network Load Balancers", str(nlb_n) if nlb_n else "none"])
+        det[0]["rows"].append(["Site-to-Site VPNs", str(b.vpn_count.get(a.account_id, 0))])
         if errs:
             det.append({"title": "Could not read", "rows": [[op, reason_] for _r in regs for op, reason_ in _r.errors][:30]})
         anode = b.add({"id": node_id, "label": _s(a.name, 40), "sub": sub, "kind": "error" if all_failed else "account",
@@ -957,6 +1067,20 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
         inet = b.nodes["internet"]
         gws = [b.nodes[g]["x"] for g in b.igws if "x" in b.nodes.get(g, {})]
         inet["x"], inet["y"] = round(sum(gws) / len(gws) if gws else width / 2), 30 + INET_ROW // 2
+    if b.cgw_nodes:  # customer gateways: the Internet row, left of the Internet node, one cell apart
+        row_y = 30 + INET_ROW // 2
+        inet = b.nodes.get("internet")
+        first = 30 + CELL_W / 2
+        if inet is not None:
+            start = inet["x"] - CELL_W * len(b.cgw_nodes)
+            if start < first:  # no room on the left: the Internet node and the gateways move right together
+                inet["x"] += first - start
+                start = first
+        else:
+            start = first
+        for i, n in enumerate(b.cgw_nodes):
+            n["x"], n["y"] = round(start + i * CELL_W), row_y
+        width = max(width, max(n["x"] for n in b.cgw_nodes) + CELL_W + (CELL_W if inet is not None else 0))
     # nodes that were never placed (e.g. a TGW whose owner account is not in the inventory) go in a column at the right
     spare = [n for n in nodes if "x" not in n]
     for i, n in enumerate(spare):

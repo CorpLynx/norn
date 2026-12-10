@@ -196,6 +196,9 @@ h1,h2,h3{margin:0}
    A stale badge dims its rect and text, not the group: the zoom rule `#stage[data-lod] .lod-mid{opacity:1}` outranks any class rule on it. */
 .link.learned line,.link.learned path{stroke:var(--accent);stroke-width:2.2}
 .link.inferred line,.link.inferred path{stroke:#87928c;stroke-dasharray:3 6}
+.link.vpn line,.link.vpn path{stroke-dasharray:7 5}
+.link.peering line,.link.peering path{stroke:#6f86b3}
+.link.down line,.link.down path{opacity:.6}
 .link.stale line,.link.stale path{opacity:.45}.node.stale .tile{stroke-dasharray:4 3}.node.stale .badge rect,.node.stale .badge text{opacity:.55}
 .node .badge rect{fill:var(--accent-bg);stroke:var(--sheet);stroke-width:1.5}.node .badge text{font:700 8.5px var(--ui);fill:var(--on-accent);letter-spacing:.02em}
 .legend span[hidden]{display:none}.legend .sw{display:inline-block;width:22px;height:0;border-top:2px solid #87928c}
@@ -565,7 +568,7 @@ function renderTopology(){
     const a = S.nodes[l.a], b = S.nodes[l.b]; if (!a || !b) continue;
     const A = [a.x, a.y], B = [b.x, b.y], dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, uy = dy / len;
     const c = bendOf(l.a, l.b), along = t => c ? qpt(A, c, B, t) : [a.x + dx * t, a.y + dy * t];
-    s += `<g class="link ${esc(l.kind || "eth")}${l.state === "stale" ? " stale" : ""}" data-l="${esc(linkKey(l.a, l.b))}">` + (c ? `<path d="${pathD(A, B, c)}"/>` : `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`) + `</g>`;
+    s += `<g class="link ${esc(l.kind || "eth")}${l.state === "stale" ? " stale" : ""}${l.oper === "down" ? " down" : ""}" data-l="${esc(linkKey(l.a, l.b))}">` + (c ? `<path d="${pathD(A, B, c)}"/>` : `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`) + `</g>`;
     // Link labels go in a later layer (above the path overlay and the packet stream, below the devices), in a group that
     // dims with its link. Link-end labels: interface name above the line, its address (zoomed in) just below it. They sit
     // far enough out that links converging on one device keep their labels apart (and step further out when two would
