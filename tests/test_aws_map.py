@@ -372,3 +372,66 @@ def test_linked_vpcs_share_the_top_row():
     assert all(y > 0 for _x, y in offs[3:])
     assert w >= 3 * 400 and h > 300
     assert _pack_lead_row(sizes, 1) == __import__("norn.web.aws_map", fromlist=["_pack"])._pack(sizes)
+
+
+def test_gateway_label_wording_and_label_max(inv: Any) -> None:
+    t = aws_map.build_aws_map(inv)
+    igw = by_kind(t, "igw")[0]
+    assert igw["label"] == "Internet gateway" and igw["sub"] == igw["id"] == igw["ids"][0] and igw["sub"].startswith("igw-")
+    assert aws_map.LABEL_MAX == 20
+    b = aws_map._Build(inv, [])
+    whole = b.add({"id": "x1", "label": "n" * 20, "sub": "", "kind": "generic"})
+    assert whole["label"] == "n" * 20 and "full" not in whole
+    cut = b.add({"id": "x2", "label": "norn-lab app endpoint", "sub": "", "kind": "generic"})
+    assert len(cut["label"]) == 20 and cut["label"].endswith("…")
+    assert cut["label"] == "norn-lab app endpoi…" and cut["full"] == "norn-lab app endpoint"
+
+
+def test_plural_wording_and_default_route_link_labels(inv: Any) -> None:
+    for n in (1, 3):
+        subs = [{"SubnetId": f"subnet-00000000000000e{k}", "VpcId": "vpc-0000000000000d001", "CidrBlock": f"10.1.{k}.0/24",
+                 "AvailabilityZone": "us-east-1a"} for k in range(n)]
+        rtbs = [_igw_rtb("vpc-0000000000000d001")]
+        rtbs[0]["Associations"] = [{"Main": False, "SubnetId": s["SubnetId"]} for s in subs]
+        t = aws_map.build_map(inv, _regions(inv, [("us-east-1", [_vpc("vpc-0000000000000d001", "us-east-1", name="a")])], subnets=subs))
+        router = next(x for x in t["nodes"] if x["id"] == "vpc-router-vpc-0000000000000d001")
+        assert router["sub"] == ("1 subnet" if n == 1 else f"{n} subnets")
+        labels = [lk.get("label") for lk in t["links"] if "vpc-router-vpc-0000000000000d001" in (lk["a"], lk["b"]) and lk.get("label", "").startswith("0.0.0.0/0")]
+        assert labels == (["0.0.0.0/0"] if n == 1 else [f"0.0.0.0/0 · {n} subnets"]), labels
+
+
+def test_plural_helper_and_empty_subnet_wording() -> None:
+    assert aws_map._plural(1, "empty subnet") == "1 empty subnet" and aws_map._plural(5, "empty subnet") == "5 empty subnets"
+
+
+def test_vpc_subnet_region_groups_are_findable(inv: Any) -> None:
+    acct = inv.aws_accounts[0].account_id
+    subs = [{"SubnetId": "subnet-00000000000000e1", "VpcId": "vpc-0000000000000d002", "CidrBlock": "10.2.1.0/24", "AvailabilityZone": "us-east-1a",
+             "Tags": [{"Key": "Name", "Value": "web"}]}]
+    spec = [("eu-west-1", [_vpc("vpc-0000000000000d001", "eu-west-1", name="a")]),
+            ("us-east-1", [_vpc("vpc-0000000000000d002", "us-east-1", name="b")])]
+    t = aws_map.build_map(inv, _regions(inv, spec, subnets=subs))
+    g = {x["id"]: x for x in t["groups"]}
+    v = g["g-vpc-vpc-0000000000000d002"]
+    assert v["find"][:2] == ["vpc-0000000000000d002", "b"] and v["find"][-1] == "us-east-1" and v["cidrs"] and set(v["cidrs"]) <= set(v["find"])
+    r = g[f"g-region-{acct}-us-east-1"]
+    assert r["find"] == ["us-east-1"] and "cidrs" not in r
+    s = next(x for x in t["groups"] if x["kind"] == "subnet")
+    assert s["find"] == ["subnet-00000000000000e1", "web", "10.2.1.0/24", "us-east-1a"] and s["cidrs"] == ["10.2.1.0/24"]
+
+
+def test_page_find_covers_groups() -> None:
+    page = (ROOT / "src/norn/web/static/app.html").read_text()
+    assert "S.topo.groups" in page[page.index("function findNodes"):page.index("function renderFind")]
+    for text in ('placeholder="Find device, VPC, subnet or IP"', 'aria-label="Find a device, VPC or subnet by name or IP address"',
+                 'aria-label="Matches"', "Nothing matches", "li[data-g]", ".group.found rect"):
+        assert text in page, text
+
+
+def test_find_list_shows_whole_box_names_and_ranks_boxes_first(inv: Any) -> None:
+    t = aws_map.build_aws_map(inv)
+    for g in t["groups"]:
+        if g["kind"] in ("vpc", "subnet"):
+            assert "…" not in g["full"] and g["full"].split(" · ")[-1] in " ".join(g["cidrs"]) + " " + g["label"]
+    page = (ROOT / "src" / "norn" / "web" / "static" / "app.html").read_text()
+    assert "h.g.full || h.g.label" in page and "rank(a) - rank(b)" in page

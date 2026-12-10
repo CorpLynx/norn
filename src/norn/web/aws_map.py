@@ -34,6 +34,7 @@ NODE_CAP = 400  # about this many nodes are drawn; the rest of a crowded subnet 
 CELL_W, CELL_H = 140, 112  # one node cell (tile, name and a sub line)
 PAD, HEAD = 16, 48  # box padding and header height
 GAP = 18
+LABEL_MAX = 20  # a node label is cut to this many characters (a 140 px cell fits about 20); `full` keeps the whole name
 INET_ROW = 130  # height of the row above the accounts that holds the Internet node
 SUBNET_COLS = 3
 SUBNETS_PER_ROW = 2
@@ -173,6 +174,10 @@ def _short(text: str, n: int = 22) -> str:
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" + ("" if n == 1 else "s")
+
+
 def _titled(name: str, cidr: str, limit: int = 46) -> str:
     """"name · cidr", cutting the name (never the CIDR) to fit."""
     if not name:
@@ -217,9 +222,9 @@ class _Build:
 
     # -- helpers
     def add(self, node: dict[str, Any]) -> dict[str, Any]:
-        if len(node["label"]) > 18:  # the canvas has room for about this many characters; the tooltip and search keep the whole name
+        if len(node["label"]) > LABEL_MAX:  # the canvas has room for about this many characters; the tooltip and search keep the whole name
             node["full"] = node["label"]
-            node["label"] = _short(node["label"], 18)
+            node["label"] = _short(node["label"], LABEL_MAX)
         if node["kind"] in ("host", "eni", "vpc-router", "igw", "vpce", "generic"):
             node["minor"] = True  # its name fades when the map is zoomed out
         node.setdefault("ids", [])
@@ -273,7 +278,7 @@ class _Build:
             ids.sort(key=lambda i: (self.vpcs[i]["default"], self.vpcs[i]["name"] or i))
         for vid, v in self.vpcs.items():
             router = self.add({
-                "id": f"vpc-router-{vid}", "label": "VPC router", "sub": f"{len(v['subnets'])} subnets", "kind": "vpc-router",
+                "id": f"vpc-router-{vid}", "label": "VPC router", "sub": _plural(len(v["subnets"]), "subnet"), "kind": "vpc-router",
                 "vpcs": [vid], "ids": [vid]})
             self.vpc_strip[vid].append(router)
             v["router"] = router["id"]
@@ -422,7 +427,7 @@ class _Build:
         # Internet gateways come from the route tables (there is no DescribeInternetGateways permission, D22).
         for igw, vid in sorted(self.igws.items()):
             users = self.default_users.get((vid, igw), 0)
-            self.add({"id": igw, "label": _short(igw, 24), "sub": "internet gateway", "kind": "igw", "ids": [igw], "vpcs": [],
+            self.add({"id": igw, "label": "Internet gateway", "sub": igw, "kind": "igw", "ids": [igw], "vpcs": [],
                       "detail": [{"title": "Internet gateway", "rows": [["id", igw], ["VPC", vid],
                                                                          ["subnets with a default route here", str(users)],
                                                                          ["subnets with any route here", str(self.any_users.get((vid, igw), 0))]]}]})
@@ -491,7 +496,7 @@ class _Build:
         # routers reach the gateways their subnets send traffic to
         for (vid, tid), n_default in self.default_users.items():
             if tid in self.nodes:
-                self.link(self.vpcs[vid]["router"], tid, label=f"0.0.0.0/0 ×{n_default}")
+                self.link(self.vpcs[vid]["router"], tid, label="0.0.0.0/0" if n_default == 1 else f"0.0.0.0/0 · {n_default} subnets")
         for sid, sub in self.subs.items():  # a public NAT gateway reaches the internet through its subnet's gateway
             for node in sub.nodes:
                 if node["kind"] == "natgw":
@@ -731,7 +736,7 @@ def _fold_default_vpcs(b: _Build, account_ids: list[str]) -> None:
         for vid in folded:
             v = b.vpcs[vid]
             cidr = ", ".join(v["cidrs"][:2]) or "no CIDR"
-            rows.append([v["region"], f"{vid} · {cidr} · {len(v['subnets'])} empty subnets"])
+            rows.append([v["region"], f"{vid} · {cidr} · {_plural(len(v['subnets']), 'empty subnet')}"])
             find += [v["region"], vid] + list(v["cidrs"])
         node = b.add({"id": f"defaults-{acct}", "label": f"{n_f} default VPC" + ("s" if n_f != 1 else ""), "sub": "empty · not drawn",
                       "kind": "vpc-router", "group": f"g-aws-{acct}", "ids": ids, "vpcs": list(folded),
@@ -892,8 +897,10 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
         vgid = f"g-vpc-{v['id']}"
         empty = v.get("empty_subnets", 0)
         meta = [v["region"]] if vb["label"].startswith(v["id"]) else [v["id"], v["region"]]  # the title already names an unnamed VPC
-        meta += (["default VPC"] if v["default"] and v["name"] else []) + ([f"{empty} empty subnets not drawn"] if empty else [])
-        groups.append({"id": vgid, "label": vb["label"], "meta": " · ".join(meta), "kind": "vpc",
+        meta += (["default VPC"] if v["default"] and v["name"] else []) + ([f"{_plural(empty, 'empty subnet')} not drawn"] if empty else [])
+        full = f"{v['name']} · {', '.join(v['cidrs'])}" if v["name"] else vb["label"]  # the uncut title, for the find list
+        groups.append({"id": vgid, "label": vb["label"], "full": full, "meta": " · ".join(meta), "kind": "vpc",
+                       "find": [w for w in dict.fromkeys([v["id"], v["name"], *v["cidrs"], v["region"]]) if w], "cidrs": list(v["cidrs"]),
                        "parent": parent, "x": vx, "y": vy, "w": vb["w"], "h": vb["h"]})
         for n in strip:
             n["group"] = vgid
@@ -904,7 +911,9 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
             rh = max(h_ for _s_, _w, h_, _c in row)
             for s, sw, sh, cols in row:
                 meta_s = " · ".join(p for p in (s.az, s.meta_route) if p)
-                groups.append({"id": f"g-sub-{s.sid}", "label": _titled(s.name, s.cidr), "meta": meta_s, "kind": "subnet",
+                groups.append({"id": f"g-sub-{s.sid}", "label": _titled(s.name, s.cidr),
+                               "full": f"{s.name} · {s.cidr}" if s.name else s.cidr, "meta": meta_s, "kind": "subnet",
+                               "find": [w for w in dict.fromkeys([s.sid, s.name, s.cidr, s.az]) if w], "cidrs": [s.cidr] if s.cidr else [],
                                "parent": vgid, "x": sx, "y": sy, "w": sw, "h": sh})
                 for n in s.nodes:
                     n["group"] = f"g-sub-{s.sid}"
@@ -935,6 +944,7 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
                 continue
             rgid = f"g-region-{a.account_id}-{c['region']}"
             groups.append({"id": rgid, "label": _s(c["region"], 40), "meta": f"{len(c['members'])} VPC" + ("s" if len(c["members"]) != 1 else ""), "kind": "region",
+                           "find": [c["region"]],
                            "parent": gid, "x": cx + ox, "y": cy + oy, "w": c["w"], "h": c["h"]})
             for vb, (vx, vy) in zip(c["members"], c["offs"], strict=True):
                 place_vpc(vb, cx + ox + PAD + vx, cy + oy + HEAD + vy, rgid)
