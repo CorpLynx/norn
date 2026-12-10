@@ -168,11 +168,35 @@ def join(observations: Iterable[Observation], inv: Inventory) -> JoinResult:
         elif not owner:
             candidates[(t.device, pe)] = Candidate(t.device, pe, f"tunnel peer of {t.interface}, not in inventory")
 
+    _unmatched_vpns(vpns, tunnels, inv, crawled, candidates)
     _direct_connect(obs, inv, b)
 
     links = _mark_conflicts(list(b.links.values()), inv)
     return JoinResult(links=sorted(links, key=lambda lk: lk.id),
                       candidates=sorted(candidates.values(), key=lambda c: (c.seen_by, c.address)))
+
+
+def _unmatched_vpns(vpns: list[AwsVpn], tunnels: list[TunnelEnd], inv: Inventory,
+                    crawled: dict[str, set[str]], candidates: dict[tuple[str, str], Candidate]) -> None:
+    """An AWS VPN connection none of whose tunnels a device tunnel matched, whose customer gateway address is no known
+    device's: AWS has a VPN to an address Norn knows no device at. Recorded as a candidate, never contacted."""
+    matched = {join_ip(t.peer_ip) for t in tunnels} - {None}
+    groups: dict[tuple[str, str, str], list[AwsVpn]] = defaultdict(list)
+    for v in vpns:
+        groups[(v.account, v.region, v.vpn_id)].append(v)
+    for (account, region, vpn_id), tuns in sorted(groups.items()):
+        if any(join_ip(v.outside_ip) in matched for v in tuns):
+            continue
+        cgw = join_ip(tuns[0].cgw_ip) or next((k for v in tuns if (k := join_ip(v.cgw_ip))), None)
+        if not cgw or _owner(inv, cgw, crawled):
+            continue
+        first = tuns[0]
+        where = f"TGW {first.tgw_id}" if first.tgw_id else f"VGW {first.vgw_id}"
+        up = sum(1 for v in tuns if v.oper == "up")
+        seen_by = f"aws:{account}/{region}"
+        candidates.setdefault((seen_by, cgw), Candidate(
+            seen_by, cgw, f"customer gateway of AWS VPN {vpn_id} ({where}), {up}/{len(tuns)} tunnels up; "
+                          "no known device has this address"))
 
 
 def _dx_far_end(vif: AwsDxVif, gateways: list[AwsDxAttachment]) -> LinkEnd | None:

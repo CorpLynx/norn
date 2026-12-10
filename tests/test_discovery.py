@@ -281,6 +281,31 @@ def test_join_tgw_vpn_without_attachment_is_a_candidate_not_a_link(tmp_path):
     assert res.links == [] and res.candidates[0].address == "52.0.0.1"
 
 
+def test_join_aws_vpn_to_an_unknown_gateway_is_a_candidate(tmp_path):
+    inv = _inv(tmp_path)
+    res = join([vpn("52.0.0.1", "198.51.100.10", oper="down"), vpn("52.0.0.2", "198.51.100.10", oper="down")], inv)
+    assert res.links == []
+    c, = res.candidates
+    assert (c.seen_by, c.address) == ("aws:network/us-east-1", "198.51.100.10")
+    assert c.note == ("customer gateway of AWS VPN vpn-0abc (TGW tgw-0abc), 0/2 tunnels up; "
+                      "no known device has this address")
+    vgw = join([vpn("52.0.0.1", "198.51.100.10", attach=None, tgw=None, vgw="vgw-0abc")], inv).candidates[0]
+    assert "(VGW vgw-0abc), 1/1 tunnels up" in vgw.note
+    assert join([vpn("52.0.0.1", None)], inv).candidates == []
+
+
+def test_join_aws_vpn_to_a_known_device_address_is_no_candidate(tmp_path):
+    inv = _inv(tmp_path)  # rtr2 owns 198.51.100.2; its tunnel was not seen this run
+    assert join([vpn("52.0.0.1", "198.51.100.2")], inv).candidates == []
+
+
+def test_join_aws_vpn_matched_by_a_device_tunnel_is_a_link_and_no_candidate(tmp_path):
+    inv = _inv(tmp_path)
+    res = join([tun("rtr1", "Tu1", "10.9.9.9", "52.0.0.1"), vpn("52.0.0.1", "198.51.100.10"),
+                vpn("52.0.0.2", "198.51.100.10")], inv)
+    assert len(res.links) == 1 and res.candidates == []
+
+
 def test_join_down_tunnel_gives_down_link(tmp_path):
     inv = _inv(tmp_path)
     lk = _one(join([tun("rtr1", "Tu1", "203.0.113.1", "52.0.0.1", oper="down"), vpn("52.0.0.1", "203.0.113.1")], inv))

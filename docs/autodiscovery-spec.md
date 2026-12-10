@@ -224,6 +224,13 @@ tunnel, learned only when two sources agree. One new join:
     to `DescribeTransitGatewayAttachments`), or the virtual private gateway.
   - Only one of the two agreeing gives an inferred link, which never forwards a trace.
 
+**Candidates.** An address that is no inventory object is recorded, never contacted: a tunnel peer no known device owns,
+and an AWS Site-to-Site VPN none of whose tunnels a device tunnel matched, whose customer gateway address no known
+device owns ("AWS has a VPN to 198.51.100.10 and I know no device there"; seen by the AWS subject that read it, with
+the tunnels-up count). The links source reports each as a `candidate` fact on its `links:<subject>`, so the Estate page
+lists them; the subject covers `candidate`, so one no longer seen moves towards missing, and a failed subject changes
+nothing.
+
 Internet exits stay declared in version 1. Labelling an exit "Internet (ISP-A)" is a naming choice, and a default
 route alone does not say which ISP is behind it.
 

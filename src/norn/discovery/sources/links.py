@@ -15,6 +15,10 @@ run ids, digests: a fact that changed on every run would be drift on every run).
 - a subject that failed is unanswered, so nothing it supports goes missing (the store keeps its links as they were);
 - a subject the crawl skipped (a device crawled less than `cooldown` ago) is not in the results at all.
 
+Each candidate the crawl recorded (a tunnel peer or customer gateway address that no inventory device owns) is reported as a
+`candidate` fact (key `peer:<subject>|<address>`) by the subject that saw it, when that subject answered, so the Estate page
+lists it; one that stops being seen moves towards missing like any fact.
+
 A link the store marked absent this run is not reported, so the estate marks it missing on the same evidence the store uses.
 """
 
@@ -35,6 +39,7 @@ from norn.discovery.sources.run_inventory import run_inventory
 from norn.inventory import Inventory, Link
 
 PREFIX = "links:"
+COVERS = ("link", "candidate")
 SLEEP = time.sleep  # the crawl's pause between commands on a device; a test replaces it
 
 
@@ -70,6 +75,19 @@ def link_facts(result: CrawlResult, run_id: str, inv: Inventory) -> dict[str, li
     return by_subject
 
 
+def candidate_facts(result: CrawlResult) -> dict[str, list[Observed]]:
+    """Per crawl subject that answered this run, the candidates it saw (a neighbour address that is no inventory object)."""
+    by_subject: dict[str, list[Observed]] = {}
+    for c in result.state.candidates:
+        if c.seen_by not in result.run.subjects_ok:
+            continue
+        data = {"what": clean_text(c.address, 128), "seen_by": c.seen_by, "note": clean_text(c.note, 300),
+                "source": "links"}
+        by_subject.setdefault(c.seen_by, []).append(
+            Observed(Fact("candidate", f"peer:{c.seen_by}|{c.address}", data), digest(data)))
+    return by_subject
+
+
 class LinksSource:
     name = "links"
 
@@ -83,9 +101,11 @@ class LinksSource:
                           sleep=lambda s: SLEEP(s))
         result = crawler.run()
         facts = link_facts(result, crawler.run_id, inv)
-        out = [SubjectResult(PREFIX + subject, True, tuple(facts.get(subject, ())), ("link",))
+        cands = candidate_facts(result)
+        out = [SubjectResult(PREFIX + subject, True, tuple(facts.get(subject, ())) + tuple(cands.get(subject, ())),
+                             COVERS)
                for subject in sorted(result.run.subjects_ok)]
-        out += [SubjectResult(PREFIX + subject, False, covers=("link",), error=clean_text(why, 300))
+        out += [SubjectResult(PREFIX + subject, False, covers=COVERS, error=clean_text(why, 300))
                 for subject, why in sorted(result.run.subjects_failed.items())]
         return out
 

@@ -86,7 +86,7 @@ moves towards `missing`.
 | cisco | `cisco:<address>` | device, address, hostkey, candidate |
 | aws_appliances | `eni:<account>/<region>`, `appliances:join` | appliance, candidate |
 | networks | `routes:<device key>` (feeds the join only), `networks:join` | network |
-| links | `links:<crawl subject>` | link |
+| links | `links:<crawl subject>` | link, candidate |
 
 A join subject (`appliances:join`, `networks:join`) is unanswered when any input it needed failed. A partial view
 would otherwise mark things missing.

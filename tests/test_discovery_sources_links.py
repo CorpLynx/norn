@@ -420,3 +420,32 @@ def test_simulated_aws_answers_are_cut_before_anything_sees_them(env):
     assert out["virtualInterfaces"][0]["customerAddress"] == lab.DX_CUSTOMER
     assert lab.DX_SENTINEL not in text and "authKey" not in text and "customerRouterConfig" not in text
     assert Fact and SubjectResult  # imported for the estate-level tests above
+
+
+# ---- crawl candidates reach the estate ---------------------------------------------------------------------------------
+
+def _fake_result(candidates, ok, failed=()):
+    from types import SimpleNamespace
+
+    from norn.discovery.store import RunRecord, StoreState
+    run = RunRecord(id="r1", started=0.0, ended=1.0, subjects_ok=list(ok), subjects_failed={s: "boom" for s in failed})
+    state = StoreState(candidates=list(candidates))
+    return SimpleNamespace(run=run, state=state)
+
+
+def test_a_crawl_candidate_is_a_candidate_fact_on_its_subject():
+    from norn.discovery.model import Candidate
+    subj = "aws:network/us-east-1"
+    res = _fake_result([Candidate(subj, "198.51.100.10", "customer gateway of AWS VPN vpn-1 (TGW tgw-1), 0/2 tunnels up\x07"),
+                        Candidate("rtr9", "10.1.1.1", "tunnel peer"), Candidate("fw1", "10.2.2.2", "not answered")],
+                       ok=[subj, "rtr9"], failed=["fw1"])
+    facts = links.candidate_facts(res)
+    assert set(facts) == {subj, "rtr9"}  # nothing for the failed subject
+    f = facts[subj][0].fact
+    assert (f.kind, f.key) == ("candidate", f"peer:{subj}|198.51.100.10")
+    assert f.data == {"what": "198.51.100.10", "seen_by": subj, "source": "links",
+                      "note": "customer gateway of AWS VPN vpn-1 (TGW tgw-1), 0/2 tunnels up"}
+
+
+def test_links_subjects_cover_candidates():
+    assert "candidate" in links.COVERS and "link" in links.COVERS
