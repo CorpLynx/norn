@@ -494,7 +494,8 @@ function depth(g){ let d = 0, p = g.parent; const by = Object.fromEntries(S.topo
 // Container tints (fill, stroke, label) are soft and conventional: they locate a node, they never signal status.
 // Status on the canvas is always the saturated ring, segment and packet colours.
 const GSTYLE = {prisma:["#fff6ec","#eaa567","#8f4f12"], site:["#f1f5fc","#9fb2d3","#33466b"], aws:["#fffaf0","#ecb467","#855309"],
-                account:["#fffdf8","#e0b77d","#7d541b"], vpc:["#f0f8f1","#86be8d","#2c6537"], subnet:["#fbfdfb","#aebfb2","#3d5143"]};
+                account:["#fffdf8","#e0b77d","#7d541b"], vpc:["#f0f8f1","#86be8d","#2c6537"], subnet:["#fbfdfb","#aebfb2","#3d5143"],
+                region:["#f6f7fa","#b6bfcf","#46526b"]};
 function linkKey(a, b){ return a < b ? `${a}|${b}` : `${b}|${a}`; }
 // ---- links that would cross a device. A straight line between two devices that runs over a third reads as a path
 // through that device. Such a link, and any trace segment between the same two devices, is drawn as a gentle curve that

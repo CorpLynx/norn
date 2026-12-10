@@ -37,6 +37,7 @@ GAP = 18
 INET_ROW = 130  # height of the row above the accounts that holds the Internet node
 SUBNET_COLS = 3
 SUBNETS_PER_ROW = 2
+LEAD_ROW_MAX = 6  # at most this many Transit-Gateway-linked VPCs are kept together in the top row
 
 Progress = Callable[[str], None]
 
@@ -655,6 +656,91 @@ def _grid(n: int, cols: int) -> tuple[int, int, int]:
     return c, -(-n // c), n
 
 
+def _shelf(sizes: list[tuple[float, float]], max_w: float, gap: float) -> tuple[list[tuple[float, float]], float, float]:
+    """Pack boxes left to right, wrapping to a new row when the next box would pass `max_w` (a box wider than `max_w` gets
+    a row of its own). A row is as tall as its tallest box. Returns (offset of each box, width used, height used)."""
+    offsets: list[tuple[float, float]] = []
+    x = y = row_h = width = 0.0
+    for w, h in sizes:
+        if x > 0 and x + w > max_w:
+            y += row_h + gap
+            x = row_h = 0.0
+        offsets.append((x, y))
+        x += w + gap
+        row_h = max(row_h, h)
+        width = max(width, x - gap)
+    return offsets, width, (y + row_h if sizes else 0.0)
+
+
+def _pack(sizes: list[tuple[float, float]]) -> tuple[list[tuple[float, float]], float, float]:
+    """`_shelf` with a target width that gives roughly a 16:10 block instead of a column."""
+    if not sizes:
+        return [], 0.0, 0.0
+    area = sum((w + GAP) * (h + GAP) for w, h in sizes)
+    return _shelf(sizes, max(max(w for w, _h in sizes), (area * 1.6) ** 0.5), GAP)
+
+
+def _pack_lead_row(sizes: list[tuple[float, float]], lead: int) -> tuple[list[tuple[float, float]], float, float]:
+    """`_pack`, except that the first `lead` boxes always share the top row (the VPCs linked to the Transit Gateway or the
+    Internet: their links then run straight down from the band instead of across other VPCs). The rest wrap below at
+    the top row's width or the usual 16:10 target, whichever is wider."""
+    if lead <= 1:
+        return _pack(sizes)
+    top = sizes[:lead]
+    offs, w0, h0 = _shelf(top, float("inf"), GAP)
+    rest = sizes[lead:]
+    if not rest:
+        return offs, w0, h0
+    area = sum((w + GAP) * (h + GAP) for w, h in rest)
+    r_offs, w1, h1 = _shelf(rest, max(w0, max(w for w, _h in rest), (area * 1.6) ** 0.5), GAP)
+    return offs + [(x, y + h0 + GAP) for x, y in r_offs], max(w0, w1), h0 + GAP + h1
+
+
+def _fold_default_vpcs(b: _Build, account_ids: list[str]) -> None:
+    """Untouched default VPCs (no hosts, only their router and internet gateway, nothing linked beyond the internet) are
+    not drawn: each account gets one "N default VPCs" node standing in for them, and the Internet node goes if nothing
+    reaches it any more."""
+    for acct in account_ids:
+        folded: list[str] = []
+        for vid in b.vpc_of_acct.get(acct, []):
+            v = b.vpcs[vid]
+            strip = b.vpc_strip.get(vid, [])
+            if not v["default"] or any(b.subs[s].nodes for s in v["subnets"]) or any(n["kind"] not in ("vpc-router", "igw") for n in strip):
+                continue
+            mine = {n["id"] for n in strip}
+            if any((lk["a"] in mine) != (lk["b"] in mine) and (lk["b"] if lk["a"] in mine else lk["a"]) != "internet" for lk in b.links):
+                continue
+            folded.append(vid)
+        if not folded:
+            continue
+        folded.sort(key=lambda i: (b.vpcs[i]["region"], i))
+        removed: list[str] = []
+        ids: list[str] = []
+        for vid in folded:
+            for n in b.vpc_strip.get(vid, []):
+                removed.append(n["id"])
+                ids += [n["id"]] + list(n.get("ids", []))
+        gone = set(removed)
+        for nid in removed:
+            b.nodes.pop(nid, None)
+            b.igws.pop(nid, None)
+        b.links = [lk for lk in b.links if lk["a"] not in gone and lk["b"] not in gone]
+        n_f = len(folded)
+        rows = []
+        find: list[str] = []
+        for vid in folded:
+            v = b.vpcs[vid]
+            cidr = ", ".join(v["cidrs"][:2]) or "no CIDR"
+            rows.append([v["region"], f"{vid} · {cidr} · {len(v['subnets'])} empty subnets"])
+            find += [v["region"], vid] + list(v["cidrs"])
+        node = b.add({"id": f"defaults-{acct}", "label": f"{n_f} default VPC" + ("s" if n_f != 1 else ""), "sub": "empty · not drawn",
+                      "kind": "vpc-router", "group": f"g-aws-{acct}", "ids": ids, "vpcs": list(folded),
+                      "find": list(dict.fromkeys(find)), "detail": [{"title": "Default VPCs not drawn", "rows": rows}]})
+        node["minor"] = False
+    if "internet" in b.nodes and not any("internet" in (lk["a"], lk["b"]) for lk in b.links):
+        del b.nodes["internet"]
+
+
 def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
     """Regions read -> topology dict (groups, nodes, links, size, notes, counts). No AWS call is made here, so tests can
     feed it hand-made `Region` objects."""
@@ -690,6 +776,8 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
             s.nodes = [n for n in s.nodes if id(n) not in hidden] + [more]
             b.links = [lk for lk in b.links if lk["a"] in b.nodes and lk["b"] in b.nodes]
 
+    _fold_default_vpcs(b, [a.account_id for a in inv.aws_accounts])
+
     # -- groups and positions, bottom up
     groups: list[dict[str, Any]] = []
     cursor_x = 30
@@ -711,6 +799,11 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
         for i, n in enumerate(nodes_):
             n["x"], n["y"] = round(x0 + (i % cols + .5) * CELL_W), round(y0 + (i // cols) * CELL_H + 44)
 
+    tgw_region: dict[str, str] = {}
+    for r in regions:
+        for t in r.d.get("tgws", []):
+            tgw_region.setdefault(t["TransitGatewayId"], r.region)
+
     for a in accounts:
         regs = b.account_regions.get(a.account_id, [])
         errs = [e for r in regs for e in r.errors]
@@ -728,13 +821,20 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
             det.append({"title": "Could not read", "rows": [[op, reason_] for _r in regs for op, reason_ in _r.errors][:30]})
         anode = b.add({"id": node_id, "label": _s(a.name, 40), "sub": sub, "kind": "error" if all_failed else "account",
                        "accounts": [a.account_id], "detail": det, "group": f"g-aws-{a.account_id}"})
-        band = [anode] + [tn for tid, tn in b.tgw_nodes.items() if tgw_owner_acct.get(tid) == a.account_id]
-        for tn in band[1:]:
+        folded = b.nodes.get(f"defaults-{a.account_id}")
+        lead = [anode] + ([folded] if folded else [])  # the account node, then its summary of empty default VPCs
+        tgws = [tn for tid, tn in b.tgw_nodes.items() if tgw_owner_acct.get(tid) == a.account_id]
+        band = lead + tgws
+        for tn in tgws:
             tn["group"] = f"g-aws-{a.account_id}"
-        # VPC boxes
-        vpc_boxes = []
+        band_ids = {n["id"] for n in band}
+        tgw_regions = {tgw_region[tid] for tid, tn in b.tgw_nodes.items() if tn in tgws and tid in tgw_region}
+        # VPC boxes: natural size, not stretched
+        vpc_boxes: list[dict[str, Any]] = []
         for vid in b.vpc_of_acct.get(a.account_id, []):
             v = b.vpcs[vid]
+            if folded and vid in folded.get("vpcs", []):
+                continue
             subs = sorted((b.subs[s] for s in v["subnets"]), key=lambda s: (s.cidr, s.sid))
             if v["default"]:  # an account's default VPC: its empty per-AZ subnets are only clutter; the VPC line counts them
                 v["empty_subnets"] = len([s for s in subs if not s.nodes])
@@ -751,15 +851,66 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
             srows = [sub_boxes[i: i + SUBNETS_PER_ROW] for i in range(0, len(sub_boxes), SUBNETS_PER_ROW)]
             strip_cols = min(max(len(strip), 1), 6)
             strip_w = strip_cols * CELL_W
-            content_w = max([strip_w] + [sum(w for _s_, w, _h, _c in row) + GAP * (len(row) - 1) for row in srows])
+            content_w = max([strip_w, 320] + [sum(w for _s_, w, _h, _c in row) + GAP * (len(row) - 1) for row in srows])
             strip_h = -(-len(strip) // strip_cols) * CELL_H if strip else 0
             vw = content_w + 2 * PAD
             vh = HEAD + strip_h + sum(max(h for _s_, _w, h, _c in row) + GAP for row in srows) + (PAD if not srows else 0)
-            vpc_boxes.append((v, subs, strip, srows, strip_cols, strip_h, vw, vh))
+            cidr = ", ".join(v["cidrs"][:2]) + (f" +{len(v['cidrs']) - 2}" if len(v["cidrs"]) > 2 else "")
+            vname = v["name"] or ("default VPC" if v["default"] else "")
+            label = _titled(vname, cidr, 52) if vname else f"{_short(v['id'], 22)} · {cidr}"
+            ids_ = {n["id"] for n in strip}
+            to_tgw, to_inet = (any((lk["a"] in ids_ and lk["b"] in to) or (lk["b"] in ids_ and lk["a"] in to) for lk in b.links)
+                               for to in (band_ids, {"internet"}))
+            vpc_boxes.append({"v": v, "label": label, "strip": strip, "srows": srows, "strip_cols": strip_cols, "strip_h": strip_h,
+                              "w": vw, "h": vh, "attached": to_tgw, "rank": 0 if to_tgw else 1 if to_inet else 2})
+        # VPCs linked to the Transit Gateway first (they share the top row, by the band: up to LEAD_ROW_MAX of them), then
+        # those linked to the Internet, then the rest
+        for vb in vpc_boxes:
+            vb["sort"] = (vb["rank"], vb["label"], vb["v"]["id"])
+        vpc_boxes.sort(key=lambda vb: vb["sort"])
+        by_region: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for vb in vpc_boxes:
+            by_region[vb["v"]["region"]].append(vb)
+        content: list[dict[str, Any]] = []  # what sits directly in the account box, packed
+        if len(by_region) >= 2:
+            for rname in sorted(by_region, key=lambda r: (r not in tgw_regions, -len(by_region[r]), r)):
+                members = by_region[rname]
+                offs, iw, ih = _pack_lead_row([(vb["w"], vb["h"]) for vb in members],
+                                               min(LEAD_ROW_MAX, sum(vb["attached"] for vb in members)))
+                content.append({"region": rname, "members": members, "offs": offs, "w": max(iw + 2 * PAD, 220), "h": HEAD + ih + PAD})
+        else:
+            content = [{"region": None, "members": [vb], "offs": [(0, 0)], "w": vb["w"], "h": vb["h"]} for vb in vpc_boxes]
+        lead_row = min(LEAD_ROW_MAX, sum(vb["attached"] for vb in vpc_boxes)) if len(by_region) < 2 else 0
+        c_offs, cw, ch = _pack_lead_row([(c["w"], c["h"]) for c in content], lead_row)
         band_w = len(band) * CELL_W + 2 * PAD
-        acct_w = max([band_w, 420] + [vb[6] + 2 * PAD for vb in vpc_boxes])
-        acct_h = HEAD + CELL_H + 6 + sum(vb[7] + GAP for vb in vpc_boxes) + PAD
-        acct_layout.append({"a": a, "band": band, "vpcs": vpc_boxes, "w": acct_w, "h": acct_h})
+        acct_w = max(band_w, 420, cw + 2 * PAD)
+        acct_h = HEAD + CELL_H + 6 + ((ch + GAP) if content else 0) + PAD
+        acct_layout.append({"a": a, "band": band, "lead": len(lead), "content": content, "c_offs": c_offs, "w": acct_w, "h": acct_h})
+
+    def place_vpc(vb: dict[str, Any], vx: float, vy: float, parent: str) -> None:
+        v, strip = vb["v"], vb["strip"]
+        vgid = f"g-vpc-{v['id']}"
+        empty = v.get("empty_subnets", 0)
+        meta = [v["region"]] if vb["label"].startswith(v["id"]) else [v["id"], v["region"]]  # the title already names an unnamed VPC
+        meta += (["default VPC"] if v["default"] and v["name"] else []) + ([f"{empty} empty subnets not drawn"] if empty else [])
+        groups.append({"id": vgid, "label": vb["label"], "meta": " · ".join(meta), "kind": "vpc",
+                       "parent": parent, "x": vx, "y": vy, "w": vb["w"], "h": vb["h"]})
+        for n in strip:
+            n["group"] = vgid
+        place_cells(strip, vx + PAD, vy + HEAD, vb["strip_cols"])
+        sy = vy + HEAD + vb["strip_h"]
+        for row in vb["srows"]:
+            sx = vx + PAD
+            rh = max(h_ for _s_, _w, h_, _c in row)
+            for s, sw, sh, cols in row:
+                meta_s = " · ".join(p for p in (s.az, s.meta_route) if p)
+                groups.append({"id": f"g-sub-{s.sid}", "label": _titled(s.name, s.cidr), "meta": meta_s, "kind": "subnet",
+                               "parent": vgid, "x": sx, "y": sy, "w": sw, "h": sh})
+                for n in s.nodes:
+                    n["group"] = f"g-sub-{s.sid}"
+                place_cells(s.nodes, sx + (sw - cols * CELL_W) / 2, sy + HEAD - 6, cols)
+                sx += sw + GAP
+            sy += rh + GAP
 
     x = cursor_x
     max_h = 0
@@ -768,43 +919,25 @@ def build_map(inv: Inventory, regions: list[Region]) -> dict[str, Any]:
         ay = top_y
         gid = f"g-aws-{a.account_id}"
         groups.append({"id": gid, "label": f"AWS · {_s(a.name, 40)}", "meta": a.account_id, "kind": "aws", "x": x, "y": ay, "w": w, "h": h})
-        # band: account node left, Transit Gateway(s) centred
+        # band: account node (and the default-VPC summary) left, Transit Gateway(s) centred but clear of them
+        lead = al["lead"]
         for i, n in enumerate(band):
-            if i == 0:
-                n["x"], n["y"] = round(x + PAD + CELL_W / 2), ay + HEAD + 44
+            if i < lead:
+                n["x"], n["y"] = round(x + PAD + (i + .5) * CELL_W), ay + HEAD + 44
             else:
-                tx = x + w / 2 + (i - 1) * CELL_W
-                n["x"] = round(tx if tx - CELL_W / 2 >= x + PAD + CELL_W else x + PAD + (i + .5) * CELL_W)
+                tx = x + w / 2 + (i - lead) * CELL_W
+                n["x"] = round(tx if tx - CELL_W / 2 >= x + PAD + lead * CELL_W else x + PAD + (i + .5) * CELL_W)
                 n["y"] = ay + HEAD + 44
-        y = ay + HEAD + CELL_H + 6
-        for (v, _subs, strip, srows, strip_cols, strip_h, _vw, vh) in al["vpcs"]:
-            vx = x + PAD
-            vgid = f"g-vpc-{v['id']}"
-            cidr = ", ".join(v["cidrs"][:2]) + (f" +{len(v['cidrs']) - 2}" if len(v["cidrs"]) > 2 else "")
-            vname = v["name"] or ("default VPC" if v["default"] else "")
-            label = _titled(vname, cidr, 52) if vname else f"{_short(v['id'], 22)} · {cidr}"
-            empty = v.get("empty_subnets", 0)
-            meta = [v["region"]] if label.startswith(v["id"]) else [v["id"], v["region"]]  # the title already names an unnamed VPC
-            meta += (["default VPC"] if v["default"] and v["name"] else []) + ([f"{empty} empty subnets not drawn"] if empty else [])
-            groups.append({"id": vgid, "label": label, "meta": " · ".join(meta), "kind": "vpc",
-                           "parent": gid, "x": vx, "y": y, "w": w - 2 * PAD, "h": vh})
-            for n in strip:
-                n["group"] = vgid
-            place_cells(strip, vx + PAD, y + HEAD, strip_cols)
-            sy = y + HEAD + strip_h
-            for row in srows:
-                sx = vx + PAD
-                rh = max(h_ for _s_, _w, h_, _c in row)
-                for s, sw, sh, cols in row:
-                    meta = " · ".join(p for p in (s.az, s.meta_route) if p)
-                    groups.append({"id": f"g-sub-{s.sid}", "label": _titled(s.name, s.cidr), "meta": meta, "kind": "subnet",
-                                   "parent": vgid, "x": sx, "y": sy, "w": sw, "h": sh})
-                    for n in s.nodes:
-                        n["group"] = f"g-sub-{s.sid}"
-                    place_cells(s.nodes, sx + (sw - cols * CELL_W) / 2, sy + HEAD - 6, cols)
-                    sx += sw + GAP
-                sy += rh + GAP
-            y += vh + GAP
+        cx, cy = x + PAD, ay + HEAD + CELL_H + 6
+        for c, (ox, oy) in zip(al["content"], al["c_offs"], strict=True):
+            if c["region"] is None:
+                place_vpc(c["members"][0], cx + ox, cy + oy, gid)
+                continue
+            rgid = f"g-region-{a.account_id}-{c['region']}"
+            groups.append({"id": rgid, "label": _s(c["region"], 40), "meta": f"{len(c['members'])} VPC" + ("s" if len(c["members"]) != 1 else ""), "kind": "region",
+                           "parent": gid, "x": cx + ox, "y": cy + oy, "w": c["w"], "h": c["h"]})
+            for vb, (vx, vy) in zip(c["members"], c["offs"], strict=True):
+                place_vpc(vb, cx + ox + PAD + vx, cy + oy + HEAD + vy, rgid)
         x += w + 44
         max_h = max(max_h, h)
 

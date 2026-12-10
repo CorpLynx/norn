@@ -90,11 +90,16 @@ def test_default_vpc_folds_its_empty_subnets_and_unnamed_vpcs_do_not_repeat_the_
     for k, az in enumerate("abcdef"):
         model["subnets"].append({"SubnetId": f"subnet-00000000000000d{k}", "VpcId": "vpc-0000000000000dead",
                                  "CidrBlock": f"172.31.{16 * k}.0/20", "AvailabilityZone": f"us-east-1{az}", "OwnerId": owner})
+    eni = copy.deepcopy(next(e for e in model["enis"] if e["NetworkInterfaceId"] == lab.ENI["web01"]))  # one host: the VPC is drawn
+    eni.update({"NetworkInterfaceId": "eni-0000000000000dead", "SubnetId": "subnet-00000000000000d0", "VpcId": "vpc-0000000000000dead",
+                "PrivateIpAddress": "172.31.0.9", "PrivateIpAddresses": [{"PrivateIpAddress": "172.31.0.9", "Primary": True}]})
+    eni.pop("Attachment")
+    model["enis"].append(eni)
     t = aws_map.build_aws_map(inv)
     g = {x["id"]: x for x in t["groups"]}
     dflt = g["g-vpc-vpc-0000000000000dead"]
-    assert dflt["label"].startswith("default VPC") and "6 empty subnets not drawn" in dflt["meta"]
-    assert not any(x.get("parent") == dflt["id"] for x in t["groups"])  # no empty subnet boxes
+    assert dflt["label"].startswith("default VPC") and "5 empty subnets not drawn" in dflt["meta"]
+    assert [x["id"] for x in t["groups"] if x.get("parent") == dflt["id"]] == ["g-sub-subnet-00000000000000d0"]  # no empty subnet boxes
     assert "vpc-router-vpc-0000000000000dead" in {n["id"] for n in t["nodes"]}  # its router is still drawn
     for x in t["groups"]:
         if x["kind"] == "vpc" and x["label"].startswith("vpc-"):
@@ -220,3 +225,150 @@ def test_every_map_call_goes_through_awsenv_and_is_read_only(inv: Any) -> None:
     ops = {e.request.split()[0] for e in env.evidence}
     assert "ec2.describe_instances" in ops
     assert all(o.split(".")[1].startswith("describe_") for o in ops)
+
+
+# ---- layout: folded default VPCs, region boxes, packing --------------------------------------
+def _vpc(vid: str, region: str, default: bool = False, name: str = "") -> dict[str, Any]:
+    v: dict[str, Any] = {"VpcId": vid, "CidrBlock": "10.%d.0.0/16" % (int(vid[-3:], 16) % 250), "State": "available", "IsDefault": default}
+    if name:
+        v["Tags"] = [{"Key": "Name", "Value": name}]
+    return v
+
+
+def _igw_rtb(vid: str) -> dict[str, Any]:
+    return {"RouteTableId": "rtb-" + vid[4:], "VpcId": vid, "Associations": [{"Main": True}],
+            "Routes": [{"DestinationCidrBlock": "0.0.0.0/0", "GatewayId": "igw-" + vid[4:]}]}
+
+
+def _regions(inv: Any, spec: list[tuple[str, list[dict[str, Any]]]], igw: bool = True, **extra: list[dict[str, Any]]) -> list[aws_map.Region]:
+    acct = inv.aws_accounts[0].account_id
+    out = []
+    for region, vpcs in spec:
+        d: dict[str, list[dict[str, Any]]] = {"vpcs": vpcs, "rtbs": [_igw_rtb(v["VpcId"]) for v in vpcs] if igw else []}
+        d.update(extra)
+        out.append(aws_map.Region(acct, region, d=d))
+    return out
+
+
+def check_groups(t: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Every group inside its parent, no two siblings overlapping."""
+    g = {x["id"]: x for x in t["groups"]}
+    for x in g.values():
+        if x.get("parent"):
+            p = g[x["parent"]]
+            assert p["x"] <= x["x"] and p["y"] <= x["y"] and x["x"] + x["w"] <= p["x"] + p["w"] and x["y"] + x["h"] <= p["y"] + p["h"], x["id"]
+    sibs: dict[Any, list[dict[str, Any]]] = {}
+    for x in g.values():
+        sibs.setdefault(x.get("parent"), []).append(x)
+    for xs in sibs.values():
+        for i, p in enumerate(xs):
+            for q in xs[i + 1:]:
+                assert p["x"] + p["w"] <= q["x"] or q["x"] + q["w"] <= p["x"] or p["y"] + p["h"] <= q["y"] or q["y"] + q["h"] <= p["y"], (p["id"], q["id"])
+    return g
+
+
+def test_empty_default_vpcs_fold_into_one_node(inv: Any) -> None:
+    regions = [f"r-{i:02d}-1" for i in range(15)]
+    spec = [(r, [_vpc(f"vpc-{i:017x}", r, default=True)]) for i, r in enumerate(regions)]
+    spec.append(("us-east-1", [_vpc("vpc-0000000000000a001", "us-east-1", name="real")]))
+    t = aws_map.build_map(inv, _regions(inv, spec))
+    acct = inv.aws_accounts[0].account_id
+    node = next(n for n in t["nodes"] if n["id"] == f"defaults-{acct}")
+    assert node["label"] == "15 default VPCs" and node["sub"] == "empty · not drawn" and node["kind"] == "vpc-router" and not node["minor"]
+    assert node["group"] == f"g-aws-{acct}"
+    assert set(node["vpcs"]) == {f"vpc-{i:017x}" for i in range(15)}
+    for i in range(15):
+        vid = f"vpc-{i:017x}"
+        assert f"vpc-router-{vid}" in node["ids"] and "igw-" + vid[4:] in node["ids"] and vid in node["find"]
+    assert regions[3] in node["find"]
+    assert [r[0] for r in node["detail"][0]["rows"]] == sorted(regions)
+    ids = {n["id"] for n in t["nodes"]}
+    assert not any(i.endswith(f"{k:017x}"[1:]) and i.startswith(("igw-", "vpc-router-")) for i in ids for k in range(15))
+    assert all(lk["a"] in ids and lk["b"] in ids for lk in t["links"])
+    assert "internet" in ids  # the real VPC still reaches the Internet
+    g = check_groups(t)
+    assert [x["id"] for x in g.values() if x["kind"] == "vpc"] == ["g-vpc-vpc-0000000000000a001"]
+    assert not any(x["kind"] == "region" for x in g.values())
+    assert t["counts"]["vpcs"] == 16
+    assert next(n for n in t["nodes"] if n["id"] == f"aws-{acct}")["sub"].startswith("16 VPCs")
+
+
+def test_internet_node_goes_when_every_gateway_is_folded(inv: Any) -> None:
+    t = aws_map.build_map(inv, _regions(inv, [("us-east-1", [_vpc("vpc-0000000000000b001", "us-east-1", default=True)])]))
+    ids = {n["id"] for n in t["nodes"]}
+    assert "internet" not in ids and any(i.startswith("defaults-") for i in ids)
+    assert next(n for n in t["nodes"] if n["id"].startswith("defaults-"))["label"] == "1 default VPC"
+    assert all(g["y"] < 100 for g in t["groups"] if g["kind"] == "aws")  # no row reserved for it
+    check_groups(t)
+
+
+def test_default_vpc_with_a_host_is_still_drawn(inv: Any) -> None:
+    vid = "vpc-0000000000000c001"
+    sub = {"SubnetId": "subnet-0000000000000c001", "VpcId": vid, "CidrBlock": "10.9.0.0/24", "AvailabilityZone": "us-east-1a"}
+    eni = {"NetworkInterfaceId": "eni-0000000000000c001", "SubnetId": sub["SubnetId"], "VpcId": vid, "PrivateIpAddress": "10.9.0.5",
+           "PrivateIpAddresses": [{"PrivateIpAddress": "10.9.0.5"}], "Description": "thing"}
+    t = aws_map.build_map(inv, _regions(inv, [("us-east-1", [_vpc(vid, "us-east-1", default=True)])], subnets=[sub], enis=[eni]))
+    g = check_groups(t)
+    assert f"g-vpc-{vid}" in g and f"g-sub-{sub['SubnetId']}" in g
+    assert not any(n["id"].startswith("defaults-") for n in t["nodes"])
+
+
+def test_regions_get_boxes_only_with_two_or_more(inv: Any) -> None:
+    acct = inv.aws_accounts[0].account_id
+    spec = [("eu-west-1", [_vpc("vpc-0000000000000d001", "eu-west-1", name="a")]),
+            ("us-east-1", [_vpc("vpc-0000000000000d002", "us-east-1", name="b"), _vpc("vpc-0000000000000d003", "us-east-1", name="c")])]
+    t = aws_map.build_map(inv, _regions(inv, spec))
+    g = check_groups(t)
+    regs = [x for x in g.values() if x["kind"] == "region"]
+    assert {x["id"] for x in regs} == {f"g-region-{acct}-eu-west-1", f"g-region-{acct}-us-east-1"}
+    assert all(x["parent"] == f"g-aws-{acct}" for x in regs)
+    assert next(x for x in regs if x["label"] == "us-east-1")["meta"] == "2 VPCs"
+    assert regs[0]["label"] == "us-east-1"  # more drawn VPCs first
+    assert g["g-vpc-vpc-0000000000000d001"]["parent"] == f"g-region-{acct}-eu-west-1"
+    assert g["g-vpc-vpc-0000000000000d003"]["parent"] == f"g-region-{acct}-us-east-1"
+    t = aws_map.build_map(inv, _regions(inv, spec[1:]))
+    g = check_groups(t)
+    assert not any(x["kind"] == "region" for x in g.values())
+    assert g["g-vpc-vpc-0000000000000d002"]["parent"] == f"g-aws-{acct}"
+
+
+def test_a_tgw_attached_vpc_sits_above_an_unattached_one(inv: Any) -> None:
+    acct = inv.aws_accounts[0].account_id
+    vpcs = [_vpc(f"vpc-0000000000000e{i:03x}", "us-east-1", name=f"a-{i}") for i in range(6)]
+    attached = vpcs[-1]["VpcId"]  # the last by name, so only the attachment can lift it
+    tgw = {"TransitGatewayId": "tgw-0000000000000e001", "OwnerId": acct, "State": "available"}
+    att = {"TransitGatewayAttachmentId": "tgw-attach-0000000000000e001", "TransitGatewayId": tgw["TransitGatewayId"],
+           "ResourceType": "vpc", "ResourceId": attached, "State": "available"}
+    t = aws_map.build_map(inv, _regions(inv, [("us-east-1", vpcs)], igw=False, tgws=[tgw], tgw_atts=[att]))
+    g = check_groups(t)
+    assert any(lk["b"] == tgw["TransitGatewayId"] or lk["a"] == tgw["TransitGatewayId"] for lk in t["links"])
+    ys = {x["id"]: x["y"] for x in g.values() if x["kind"] == "vpc"}
+    assert all(ys[f"g-vpc-{attached}"] <= y for y in ys.values())
+
+
+def test_twelve_vpcs_in_one_region_make_a_wide_block_not_a_column(inv: Any) -> None:
+    vpcs = [_vpc(f"vpc-0000000000000f{i:03x}", "us-east-1", name=f"v{i:02d}") for i in range(12)]
+    t = aws_map.build_map(inv, _regions(inv, [("us-east-1", vpcs)]))
+    check_groups(t)
+    assert len([x for x in t["groups"] if x["kind"] == "vpc"]) == 12
+    ratio = t["size"][0] / t["size"][1]
+    assert 0.8 <= ratio <= 3, t["size"]
+
+
+def test_shelf_wraps_and_handles_wide_boxes_and_nothing() -> None:
+    offs, w, h = aws_map._shelf([(100, 10), (100, 30), (100, 20)], 250, 10)
+    assert offs == [(0, 0), (110, 0), (0, 40)] and w == 210 and h == 60
+    offs, w, h = aws_map._shelf([(50, 10), (400, 20), (50, 10)], 250, 10)  # the wide one gets a row of its own
+    assert offs == [(0, 0), (0, 20), (0, 50)] and w == 400 and h == 60
+    assert aws_map._shelf([], 250, 10) == ([], 0.0, 0.0)
+    assert aws_map._shelf([(80, 5)], 250, 10) == ([(0, 0)], 80, 5)
+
+
+def test_linked_vpcs_share_the_top_row():
+    from norn.web.aws_map import _pack_lead_row
+    sizes = [(400.0, 300.0)] * 3 + [(200.0, 100.0)] * 6
+    offs, w, h = _pack_lead_row(sizes, 3)
+    assert {y for _x, y in offs[:3]} == {0.0}  # the three linked boxes in one row, however wide
+    assert all(y > 0 for _x, y in offs[3:])
+    assert w >= 3 * 400 and h > 300
+    assert _pack_lead_row(sizes, 1) == __import__("norn.web.aws_map", fromlist=["_pack"])._pack(sizes)
