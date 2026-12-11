@@ -60,6 +60,7 @@ def test_awsenv_keeps_the_base_guard_when_an_account_uses_the_base_identity(tmp_
     inv.write_text("aws:\n  regions: [us-east-1]\n  accounts:\n    - name: hub\n      account_id: '999999999999'\n")
     for k in ("AWS_PROFILE", "AWS_ROLE_ARN", "AWS_WEB_IDENTITY_TOKEN_FILE"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "us-east-1")  # _before names no region; CI has no AWS config to supply one
     monkeypatch.setattr(aws.AwsEnv, "backend_override", None)
     env = aws.AwsEnv(load_inventory(str(inv)))
     sess = env.session("999999999999")

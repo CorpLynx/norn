@@ -120,7 +120,10 @@ class CiscoClient:
             from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException
             from paramiko.ssh_exception import SSHException
 
-            wait = CiscoClient._auth_failed.get(self.device.name, 0) + AUTH_COOLDOWN - time.monotonic()
+            # No entry means no earlier failure. (A default of 0 made a host up for less than AUTH_COOLDOWN seconds,
+            # such as a fresh CI runner, refuse every first login: time.monotonic() counts from boot.)
+            failed_at = CiscoClient._auth_failed.get(self.device.name)
+            wait = failed_at + AUTH_COOLDOWN - time.monotonic() if failed_at is not None else 0
             if wait > 0:
                 raise DeviceError(f"{self.device.name}: authentication failed earlier; not retrying for another "
                                   f"{int(wait)}s (5 minute cooldown to avoid locking the account)")
