@@ -23,6 +23,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest==9.2.0",
+    "PyJWT>=2.10,<3",  # the Norn Central tests; same range as the central extra
 ]
 central = [
     "PyJWT>=2.10,<3",  # Norn Central only: signed-token verification (docs/central-spec.md)

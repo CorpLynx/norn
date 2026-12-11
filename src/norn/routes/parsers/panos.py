@@ -202,7 +202,7 @@ def _legacy_route(entry: ET.Element, routers: set[str]) -> Route | None:
         pass  # the "next hop" PAN-OS shows is the firewall's own address
     elif nh_text.lower() in ("discard", "drop"):
         hop.discard = True
-    elif address(nh_text) and nh_text not in ("0.0.0.0", "::"):
+    elif address(nh_text) and nh_text not in ("0.0.0.0", "::"):  # nosec B104 - "no next hop", not a bind address
         hop.ip = nh_text
     elif nh_text in routers or nh_text.startswith(("vr ", "next-vr")):
         hop.vrf = re.sub(r"^(vr|next-vr)\s+", "", nh_text)

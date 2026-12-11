@@ -168,7 +168,7 @@ For a reproducible install, use the hashed lockfile (every dependency pinned, in
 To refresh the lockfile and check it for known vulnerabilities (use a separate venv for the tools):
 
 ```bash
-pip-compile --generate-hashes --strip-extras -o requirements.lock pyproject.toml   # slow: hashes every wheel
+pip-compile --extra central --generate-hashes --strip-extras -o requirements.lock pyproject.toml   # slow: hashes every wheel
 pip-audit -r requirements.lock --require-hashes --disable-pip
 ```
 
