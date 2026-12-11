@@ -16,7 +16,7 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -73,7 +73,8 @@ class JobRunner:
     """Queue and run `norn` subprocess jobs (spec 8). `submit` validates and queues; worker threads run each job.
 
     One job is one `[python -m norn, -o, json, <kind's fixed argv>]` process in its own directory and process group,
-    with an allowlisted environment. When it ends its audit file is merged, then the kind's `on_done` hook runs.
+    with an allowlisted environment. When it ends its audit file is merged, the kind's `on_done` hook runs,
+    then the final state is stored.
     A restart fails whatever was queued or running (`start`): run state is not recovered (one replica, spec 14)."""
 
     def __init__(self, store: Store, kinds: Mapping[str, Any], *, data_dir: Path, base_argv: list[str],
@@ -306,14 +307,15 @@ class JobRunner:
             auditship.merge(ctx.job_dir / "audit.jsonl")
         except Exception:  # noqa: BLE001
             log.exception("audit merge failed for job %s", job_id)
-        self._finish(job_id, state, **fields)
-        job = self.store.get_job(job_id)
-        _event("job_finished", job=job_id, kind=job.kind, owner=job.owner, status=state)
+        job = replace(self.store.get_job(job_id), state=state, finished=self.clock(), **fields)
         if state == "done" and self.on_done is not None:
+            # Before the job is stored as done: whoever sees "done" must also find the snapshot or map it made.
             try:
                 self.on_done(job, kind, ctx)
             except Exception as exc:  # noqa: BLE001  the result was not stored as intended
                 log.exception("on_done failed for job %s", job_id)
-                self.store.update_job(job_id, state="failed", error=f"post-processing failed: {exc}"[:500])
+                state, fields = "failed", {**fields, "error": f"post-processing failed: {exc}"[:500]}
+        self.store.update_job(job_id, state=state, finished=job.finished, **fields)
+        _event("job_finished", job=job_id, kind=job.kind, owner=job.owner, status=state)
         with self._lock:
             self._cancels.pop(job_id, None)

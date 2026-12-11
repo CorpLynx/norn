@@ -337,6 +337,16 @@ def test_audit_merged_before_on_done(env):
     assert not (env.data / "jobs" / j.id / "audit.jsonl").exists()
 
 
+def test_done_is_published_only_after_on_done(env):
+    """Whoever sees "done" must also find what the hook stores (a route snapshot, the AWS map)."""
+    seen = []
+    r = env.make(on_done=lambda job, kind, ctx: seen.append(
+        (job.state, job.finished, job.result, env.store.get_job(job.id).state)))
+    r.start()
+    done = wait_for(env.store, r.submit(ALICE, "fake.job", {}).id)
+    assert seen == [("done", done.finished, done.result, "running")] and done.state == "done"
+
+
 def test_on_done_not_called_for_failures_and_errors_fail_the_job(env):
     calls = []
     r = env.make(on_done=lambda job, kind, ctx: calls.append(job.id))

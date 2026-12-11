@@ -182,7 +182,8 @@ sends SIGTERM to the group, then SIGKILL after five seconds, and the group is sw
 large"); the last 8 KiB of stderr is kept as `stderr_tail`. Exit 0 is `done`; anything else is `failed` with the last
 stderr line as the error; JSON that does not parse is `failed`. On start-up, jobs still `queued` or `running` are
 failed as "interrupted (server restarted)": run state is not recovered. After the process ends the runner merges its
-audit file, stores the result, writes a `job_finished` event, and calls `on_done` for `done` jobs. An `on_done` hook that
+audit file, calls `on_done` for `done` jobs, then stores the result and final state (so a job that reads `done` already
+has its snapshot or map) and writes a `job_finished` event. An `on_done` hook that
 raises turns the job `failed` ("post-processing failed").
 
 `CentralApp.on_job_done` runs the two hooks:
