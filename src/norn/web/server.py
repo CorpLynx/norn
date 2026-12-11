@@ -21,6 +21,8 @@ Security model (it can drive read-only queries against real devices):
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import ipaddress
 import json
@@ -39,7 +41,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from norn import __version__, audit
@@ -63,6 +65,9 @@ TOKEN_RE = re.compile(r"[A-Za-z0-9._@\\\-]{1,64}")
 ICON_KINDS = ("router", "firewall", "prisma", "tgw", "vpc-router", "eni", "host", "endpoint", "igw", "external",
               "natgw", "gwlbe", "vpce", "nlb", "error", "lan", "users", "account", "peering", "vgw", "exit", "generic")
 
+# One-click console commands offered per platform in the UI (bootstrap sends them). The console accepts an exact list
+# only (rule 1): these are all in it. PANOS_CLI maps the fixed PAN-OS words to op-command parts; the `test ...` forms are
+# parsed in panos_cli_to_xml.
 QUICK = {
     "cisco_iosxe": ["show ip interface brief", "show ip route", "show ip access-lists", "show interfaces description",
                     "show version"],
@@ -77,9 +82,18 @@ PANOS_CLI = {
     "show high-availability state": ["show", "high-availability", "state"],
 }
 class App:
+    """All the state of one `norn serve` process, and the work behind each API route (the HTTP handler below only
+    checks the request and calls these methods; Norn Central calls them in-process too).
+
+    State: the session secret and the one-time login code; the topology and presets; `history` (finished traces, last 50);
+    `runs` / `progress` / `cancelled_runs` (traces in flight, by client-chosen run id); and the console's per-device locks
+    and sessions. Locks: `history_lock`, `runs_lock` and `console_lock` are each short and never held across device I/O.
+    `on_trace` (Norn Central) is called with each finished history entry. `demo` swaps in the lab's topology and presets."""
+
     def __init__(self, inv: Inventory, *, demo: bool, code_ttl: float = LOGIN_TTL, clock: Any = time.monotonic,
-                 topology: dict[str, Any] | None = None):
+                 topology: dict[str, Any] | None = None, on_trace: Callable[[dict[str, Any]], None] | None = None):
         self.inv = inv
+        self.on_trace = on_trace  # Norn Central: called with each finished history entry, in the request thread
         self.demo = demo
         if demo:
             from norn.demo import lab
@@ -99,7 +113,7 @@ class App:
         self._code_expiry = clock() + code_ttl
         self.history: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self.history_lock = threading.Lock()  # guards history (two trace threads write, the console/UI threads read)
-        self.trace_slots = threading.BoundedSemaphore(2)
+        self.trace_slots = threading.BoundedSemaphore(2)  # at most two traces at once; a third waits 1 s, then gets 429
         self.runs_lock = threading.Lock()
         self.progress: dict[str, list[dict[str, Any]]] = {}  # run id -> live events of a running trace (runs_lock)
         self.runs: dict[str, CancelToken] = {}  # running traces by run id
@@ -156,6 +170,12 @@ class App:
 
     # ---- trace -------------------------------------------------------------------------------
     def run_trace(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Validate the request, run the trace on this (request) thread and return the new history entry.
+
+        The browser keeps `POST /api/trace` open until the trace ends and polls /api/trace/progress with the run id it chose;
+        `runs` / `progress` exist only while the trace runs. A cancelled trace is still a normal INCOMPLETE entry. The entry
+        holds the full trace (evidence included; it goes to the logged-in browser only), its topology overlay, and the
+        forward-path SVG map. It is stored in `history` and handed to `on_trace`."""
         from norn.engine import Tracer
         from norn.viz import build_map, render_svg
 
@@ -197,6 +217,7 @@ class App:
                 self.progress.pop(run_id, None)
         trace = result.to_dict()
         port = f":{flow.dst_port}" if flow.dst_port else ""
+        # The entry is the unit the UI works with: /api/trace returns it and /api/traces/<id> serves it again.
         entry = {
             "id": "", "created": time.strftime("%H:%M:%S"), "elapsed_ms": int((time.time() - started) * 1000),
             "title": f"{flow.src} → {flow.dst}{port} {flow.protocol}", "preset": body.get("preset"),
@@ -218,6 +239,8 @@ class App:
             self.history[tid] = entry
             while len(self.history) > 50:
                 self.history.popitem(last=False)
+        if self.on_trace is not None:
+            self.on_trace(entry)
         return entry
 
     def trace_progress(self, body: dict[str, Any]) -> tuple[dict[str, Any], int]:
@@ -263,6 +286,7 @@ class App:
         return {"id": run_id, "status": "cancelling", "already": not first}, 200
 
     def _flow(self, b: dict[str, Any]) -> tuple[Flow, str | None]:
+        """Request body -> (Flow, start_at). Every field is checked here because it ends up in device queries."""
         def ip(key: str) -> str:
             try:
                 return str(ipaddress.ip_address(str(b.get(key, "")).strip()))
@@ -292,6 +316,11 @@ class App:
 
     # ---- console -----------------------------------------------------------------------------
     def console(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Run one allowlisted command on a device and return its output (rule 1: same guards as the CLI).
+
+        Order matters: the per-device rate limit and lock are taken first (a busy device answers 429 at once, other devices
+        are unaffected), then the command goes through `CiscoClient.show` / `PanosClient.request`, which refuse anything off
+        the allowlist and audit it. A refusal or device error is a normal answer (`status` "refused" / "error"), not an HTTP error."""
         name, command = str(body.get("device", "")), " ".join(str(body.get("command", "")).split())
         dev = self.inv.devices.get(name)
         if dev is None:
@@ -421,19 +450,40 @@ def pretty_xml(root: Any) -> str:
 
 
 class BadRequest(Exception):
+    """A request the server refuses with a plain message and an HTTP status (400 unless given). The handler turns it into
+    a JSON `{"error": ...}` body, so never put device output or secrets in the message."""
     def __init__(self, message: str, status: HTTPStatus = HTTPStatus.BAD_REQUEST):
         super().__init__(message)
         self.status = status
 
 
 # ==== HTTP =======================================================================================
-PAGE_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; "
-            "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+def _script_source(page: str) -> str:
+    """The page's one inline script as a CSP hash. Norn Central shows this page to several people, so a missed esc()
+    must not be able to run script of its own: only this exact script may run."""
+    scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+    if len(scripts) != 1:
+        raise RuntimeError(f"app.html must have exactly one inline script, found {len(scripts)}")
+    return "'sha256-" + base64.b64encode(hashlib.sha256(scripts[0].encode("utf-8")).digest()).decode("ascii") + "'"
+
+
+# The page is served with a CSP that allows exactly one script: the page's own, pinned by its sha256 (computed here, at import,
+# from the bytes that are served). This keeps a missed esc() from becoming script execution (rule 10; Norn Central shows this
+# page to several people). So: app.html must keep exactly one inline <script> (a second one, or an inline handler such as
+# onclick="...", is blocked by the browser and the page silently does nothing); any edit to that script changes the hash,
+# which is fine because the hash follows the file. `style-src 'unsafe-inline'` is for the page's own <style> and style="..."
+# attributes. Norn Central imports PAGE_CSP so it serves the same page under the same policy.
+PAGE = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
+PAGE_CSP = ("default-src 'none'; script-src " + _script_source(PAGE) + "; style-src 'unsafe-inline'; "
+            "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 
 def make_handler(app: App, port: int, verbose: bool) -> type[BaseHTTPRequestHandler]:
+    """Build the request handler class for one App and port. Routes: GET / (page, or one-time login with ?c=), GET
+    /api/bootstrap, /api/traces, /api/traces/<id>; POST /api/trace, /api/trace/progress, /api/trace/cancel, /api/console.
+    Everything else is 404. No CORS headers are ever sent."""
     allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
-    page = resources.files("norn.web").joinpath("static/app.html").read_text(encoding="utf-8")
+    page = PAGE
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "norn"
@@ -464,6 +514,10 @@ def make_handler(app: App, port: int, verbose: bool) -> type[BaseHTTPRequestHand
             self._send(status, json.dumps(data, default=str).encode(), "application/json")
 
         def _guard(self, api: bool) -> bool:
+            """Checks common to every request; on failure it has already sent the error and returns False. Host first (DNS
+            rebinding), then Origin if sent. For /api: the X-Norn-Token header alone is enough (scripts, tests); a browser
+            session needs the cookie and X-Norn-Client together, because a cross-site page can send the cookie but not that
+            header without a preflight, and this server never answers one."""
             if self.headers.get("Host") not in allowed_hosts:
                 self._send(HTTPStatus.MISDIRECTED_REQUEST, b"bad host", "text/plain")
                 return False
@@ -594,6 +648,8 @@ def make_handler(app: App, port: int, verbose: bool) -> type[BaseHTTPRequestHand
 
 def serve(inv: Inventory, *, demo: bool, port: int = 8765, open_browser: bool = True,
           verbose: bool = False, on_ready: Any = None, topology: dict[str, Any] | None = None) -> None:
+    """Run the UI until Ctrl-C. Binds 127.0.0.1 only (there is deliberately no host option). `on_ready(url, app)` receives the
+    one-time login URL (the CLI prints it); `topology` is the live AWS map the CLI built, or None for the plain inventory view."""
     app = App(inv, demo=demo, topology=topology)
     httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(app, port, verbose))
     httpd.daemon_threads = True

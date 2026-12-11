@@ -31,6 +31,9 @@ OUTCOME_STYLE = {
 
 
 def emit(console: Console, data: Any, fmt: str, query: str | None = None, *, verbose: bool = False) -> None:
+    """Print any command's result. A TraceResult in table form gets the rich hop table; everything else is reduced to
+    plain Python data, filtered by --query (JMESPath, applied to the JSON form), then printed as json, text (tab
+    separated, for grep/awk) or a generic table. Every device-supplied string goes through `clean` first."""
     if isinstance(data, TraceResult) and not query and fmt == "table":
         render_trace(console, data, verbose=verbose)
         return
@@ -47,6 +50,8 @@ def emit(console: Console, data: Any, fmt: str, query: str | None = None, *, ver
 
 
 def _text_lines(data: Any) -> list[str]:
+    """Tab-separated lines for `-o text`. A trace gets OUTCOME/HOP/WARNING/RETURN... records, one per line, so scripts
+    can grep the first column; other data is key/value or one row per list item."""
     if isinstance(data, dict) and "Hops" in data and "Outcome" in data:
         lines = [f"OUTCOME\t{_cell(data['Outcome'])}\t{_cell(data['Reason'])}"]
         for h in data["Hops"]:
@@ -205,6 +210,7 @@ def _render_return(console: Console, rp: ReturnPath, *, verbose: bool) -> None:
         console.print(Text(clean(f"  - {d}"), style="dim" if rp.symmetry.status != SymmetryStatus.ASYMMETRIC else "yellow"))
 
 
+# Device output is untrusted: an escape sequence in a banner or description could rewrite the operator's terminal.
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # incl. C1 controls such as CSI (0x9b)
 
 

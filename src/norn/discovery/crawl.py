@@ -8,6 +8,7 @@ A subject that fails is recorded as unanswered: its links are kept as they were,
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import secrets
 import threading
@@ -21,9 +22,10 @@ from norn import audit
 from norn.discovery.clients import Budget, DiscoveryCiscoClient, DiscoveryPanorama, DiscoveryPanos
 from norn.discovery.join import join
 from norn.discovery.merge import MergeReport, merge
-from norn.discovery.model import ManagedFirewall, Observation, Provenance, Unanswered, clean_text
+from norn.discovery.model import AwsDxVif, ManagedFirewall, Observation, Provenance, Unanswered, clean_text
 from norn.discovery.observe import aws as oaws
 from norn.discovery.observe import cisco as ocisco
+from norn.discovery.observe import directconnect as odx
 from norn.discovery.observe import panos as opanos
 from norn.discovery.observe import provenance_factory
 from norn.discovery.observe import scm as oscm
@@ -31,7 +33,7 @@ from norn.discovery.plan import SCOPES
 from norn.discovery.policy import TopologyPolicy
 from norn.discovery.store import RunRecord, StoreState, TopologyStore
 from norn.drivers.cisco_iosxe import AUTH_COOLDOWN, CiscoClient
-from norn.errors import CredentialError, Deadline, NornError
+from norn.errors import CredentialError, Deadline, DeviceError, NornError
 from norn.inventory import Device, Inventory
 
 AUTH_STRIKES = 2  # auth failures for one credential before it is not tried again this run
@@ -40,6 +42,7 @@ AUTH_STRIKES = 2  # auth failures for one credential before it is not tried agai
 _BRIEF, _CRYPTO = "show ip interface brief", "show crypto session"
 _VPN_FLOW, _IFACES = "<show><vpn><flow></flow></vpn></show>", "<show><interface>all</interface></show>"
 _DEVICES = "<show><devices><all></all></devices></show>"
+_BGP = "show ip bgp summary"  # Direct Connect (spec 6.6): on the trace allowlist only, see DiscoveryCiscoClient.trace_commands
 
 
 @dataclass
@@ -65,11 +68,40 @@ class CrawlResult:
                 "Candidates": len(self.state.candidates), "Store": self.path}
 
 
+def _dx_gateway_attachments(env: Any, account_id: str, region: str, vifs: Any, gws: Any) -> dict[str, list]:
+    """DescribeDirectConnectGatewayAttachments, which AWS refuses without a gateway or virtual interface id: asked once
+    per gateway the account owns and once per virtual interface it owns (a gateway in another account), each
+    attachment kept once."""
+    asks = [("directConnectGatewayId", g.get("directConnectGatewayId"))
+            for g in (gws or {}).get("directConnectGateways") or [] if isinstance(g, dict)]
+    asks += [("virtualInterfaceId", v.get("virtualInterfaceId"))
+             for v in (vifs or {}).get("virtualInterfaces") or [] if isinstance(v, dict)]
+    out: list = []
+    seen: set[tuple[Any, Any]] = set()
+    for param, value in asks:
+        if not isinstance(value, str) or not value:
+            continue
+        part = env.call(account_id, region, "describe_direct_connect_gateway_attachments", service="directconnect",
+                        **{param: value})
+        for a in (part or {}).get("directConnectGatewayAttachments") or []:
+            key = (a.get("directConnectGatewayId"), a.get("virtualInterfaceId")) if isinstance(a, dict) else (id(a), None)
+            if key not in seen:
+                seen.add(key)
+                out.append(a)
+    return {"directConnectGatewayAttachments": out}
+
+
 class Crawler:
+    """One crawl. run() reads the previous store, collects observations (Panorama, AWS regions and SCM in parallel, then
+    devices with a small session pool), joins them, merges, saves and audits. Every subject is guarded: a failure of any
+    kind makes it `Unanswered`, which keeps its stored links untouched. Limits come from the inventory's `topology:`
+    crawl section (policy.CrawlLimits)."""
+
     def __init__(self, inv: Inventory, *, scope: str = "all", devices: tuple[str, ...] = (), aws: bool = True,
                  prisma: bool = True, force: bool = False, timeout: float | None = None,
                  store: TopologyStore | None = None, clock: Callable[[], float] = time.time,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep, deadline: Deadline | None = None,
+                 aws_env: Any = None, audit_mode: str | None = "crawl", directconnect: bool = False) -> None:
         if scope not in SCOPES:
             raise NornError(f"scope must be one of {', '.join(SCOPES)}")
         for name in devices:
@@ -77,7 +109,12 @@ class Crawler:
         self.inv, self.scope, self.only, self.aws, self.prisma, self.force = inv, scope, devices, aws, prisma, force
         self.policy: TopologyPolicy = inv.topology or TopologyPolicy()
         self.limits = self.policy.crawl
-        self.deadline = Deadline(timeout or self.limits.timeout)
+        # `deadline`, `aws_env`, `audit_mode` and `directconnect` are for auto-discovery's links source (it shares its run
+        # deadline and AwsEnv, keeps its audit mode and adds the Direct Connect reads); `norn topology crawl` passes none
+        # of them and behaves as it always did.
+        self.deadline = deadline or Deadline(timeout or self.limits.timeout)
+        self.shared_env, self.audit_mode, self.directconnect = aws_env, audit_mode, directconnect
+        self._vifs: list[AwsDxVif] = []  # filled by the AWS reads, which run before the devices
         self.store = store or TopologyStore(inv)
         self.clock, self.sleep = clock, sleep
         self.run_id = secrets.token_hex(16)
@@ -91,7 +128,7 @@ class Crawler:
         return provenance_factory(subject, self.run_id, self.clock())
 
     def _unanswered(self, subject: str, source: str, exc: BaseException) -> Unanswered:
-        reason = clean_text(f"{type(exc).__name__}: {exc}", 300)
+        reason = clean_text(f"{type(exc).__name__}: {exc}", 128)  # the link store keeps at most 128 characters
         return Unanswered(subject, source, reason, Provenance(source, subject, self.clock(), self.run_id, ""))
 
     def _guard(self, subject: str, source: str, fn: Callable[[], list[Observation]]) -> list[Observation]:
@@ -143,6 +180,27 @@ class Crawler:
                 jobs.append((subject, job))
         return jobs
 
+    def _dx_jobs(self, env: Any) -> list[tuple[str, Callable[[], list[Observation]]]]:
+        """Direct Connect per account and region, a subject of its own so that a role without the Direct Connect reads
+        (or a region without the service) never makes the VPN reads of the same region unanswered."""
+        jobs = []
+        owners = {a.account_id: a.name for a in self.inv.aws_accounts}
+        for acct in self.inv.aws_accounts:
+            for region in acct.regions:
+                subject = f"aws-dx:{acct.name}/{region}"
+
+                def job(acct: Any = acct, region: str = region, subject: str = subject) -> list[Observation]:
+                    dx = "directconnect"
+                    vifs = env.call(acct.account_id, region, "describe_virtual_interfaces", service=dx)
+                    gws = env.call(acct.account_id, region, "describe_direct_connect_gateways", service=dx)
+                    atts = _dx_gateway_attachments(env, acct.account_id, region, vifs, gws)
+                    tgw = env.call(acct.account_id, region, "describe_transit_gateway_attachments",
+                                   Filters=[{"Name": "resource-type", "Values": ["direct-connect-gateway"]}])
+                    return list(odx.direct_connect(acct.name, region, vifs, gws, atts, tgw, self._prov(subject),
+                                                   self.limits.row_cap, owners=owners))
+                jobs.append((subject, job))
+        return jobs
+
     def _scm(self) -> list[Observation]:
         from norn.drivers.prisma import ScmClient
 
@@ -163,11 +221,14 @@ class Crawler:
 
     # ---- devices ------------------------------------------------------------------------------------
     def _cisco(self, dev: Device) -> list[Observation]:
-        client = DiscoveryCiscoClient(dev, Budget(dev.name, self.limits, sleep=self.sleep), self.deadline)
+        client = DiscoveryCiscoClient(dev, Budget(dev.name, self.limits, sleep=self.sleep), self.deadline,
+                                      trace_commands=(_BGP,))
         prov = self._prov(dev.name)
         try:
             brief = client.show(_BRIEF)
             out: list[Observation] = list(ocisco.interface_addresses(dev.name, brief, prov, self.limits.row_cap))
+            if self._vifs:  # Direct Connect: the router's addresses (link-local too) and its BGP neighbours
+                out += self._cisco_dx(dev.name, client, brief, prov)
             names = ocisco.tunnel_names(brief, self.limits.row_cap)
             if names:
                 details = [ocisco.parse_tunnel(client.show(f"show interfaces {n}"), n) for n in names]
@@ -180,6 +241,22 @@ class Crawler:
             raise
         finally:
             client.close()
+
+    def _cisco_dx(self, device: str, client: DiscoveryCiscoClient, brief: str, prov: Any) -> list[Observation]:
+        """What a router says about the virtual interfaces seen this run. `show ip bgp summary` is read with the trace
+        allowlist (it is not on the discovery one); a router that answers `% BGP not active` has no neighbours."""
+        interfaces = odx.cisco_addresses(brief, self.limits.row_cap)
+        try:
+            text = client.show(_BGP)
+        except DeviceError as exc:
+            if "BGP not active" not in str(exc):  # the client turns an IOS `% ` line into an error
+                raise
+            text = "% BGP not active\n"
+        neighbors = odx.bgp_neighbors(text, self.limits.row_cap)
+        if any(ip == v.customer_ip for v in self._vifs for _i, ip in interfaces) \
+                or any(ip == v.amazon_ip for v in self._vifs for ip, _s in neighbors):
+            return [odx.router_dx(device, interfaces, neighbors, prov, "cisco:show ip bgp summary")]
+        return []
 
     def _panos_target(self, dev: Device, managed: dict[str, ManagedFirewall]) -> str | None:
         if dev.via != "panorama":
@@ -201,8 +278,12 @@ class Crawler:
                                 deadline=self.deadline)
         prov = self._prov(dev.name)
         try:
-            out: list[Observation] = list(opanos.interface_addresses(dev.name, client.op(_IFACES), prov,
-                                                                     self.limits.row_cap))
+            ifaces = client.op(_IFACES)
+            out: list[Observation] = list(opanos.interface_addresses(dev.name, ifaces, prov, self.limits.row_cap))
+            if self._vifs:  # Direct Connect: addresses only; no BGP peer command is on the discovery allowlist, so inferred
+                addrs = odx.panos_addresses(ifaces, self.limits.row_cap)
+                if any(ip == v.customer_ip for v in self._vifs for _i, ip in addrs):
+                    out.append(odx.router_dx(dev.name, addrs, None, prov, "panos:show interface all"))
             out += opanos.vpn_flows(dev.name, client.op(_VPN_FLOW), prov, self.limits.row_cap)
             return out
         finally:
@@ -232,7 +313,7 @@ class Crawler:
     def run(self) -> CrawlResult:
         started = self.clock()
         previous = self.store.load()
-        with audit.mode("crawl"):
+        with (audit.mode(self.audit_mode) if self.audit_mode else contextlib.nullcontext()):
             audit.log("crawl", "-", f"begin run={self.run_id} scope={self.scope} devices={len(self._devices())} "
                       f"aws={self.aws} prisma={self.prisma} timeout={self.deadline.seconds:g}", "ok")
             obs, skipped = self._collect(previous, started)
@@ -248,6 +329,8 @@ class Crawler:
                       f"links={len(found.links)} new={len(report.new)} changed={len(report.changed)}", "ok")
         return CrawlResult(run, state, report, len(obs), skipped, str(path))
 
+    # Order matters: Panorama first (its device list says which firewall is the active HA member), then control planes,
+    # then devices. A device crawled within `cooldown`, or whose login failed recently, is skipped and not marked answered.
     def _collect(self, previous: StoreState, now: float) -> tuple[list[Observation], dict[str, str]]:
         obs: list[Observation] = []
         skipped: dict[str, str] = {}
@@ -263,16 +346,21 @@ class Crawler:
             if self.aws and self.inv.aws_accounts:
                 from norn.drivers.aws import AwsEnv
 
-                env = AwsEnv(self.inv)
+                env = self.shared_env or AwsEnv(self.inv)
                 env.deadline = self.deadline
                 jobs += [lambda s=s, j=j: self._guard(s, "aws:ec2.DescribeVpnConnections", j)
                          for s, j in self._aws_jobs(env)]
+                if self.directconnect:
+                    jobs += [lambda s=s, j=j: self._guard(s, "aws:directconnect.DescribeVirtualInterfaces", j)
+                             for s, j in self._dx_jobs(env)]
             if self.prisma and self.inv.prisma:
                 jobs.append(lambda: self._guard("scm", "scm:service-connections", self._scm))
             try:
-                obs += self._run_parallel(jobs, self.limits.aws_concurrency)
+                found = self._run_parallel(jobs, self.limits.aws_concurrency)
+                obs += found
+                self._vifs = [o for o in found if isinstance(o, AwsDxVif)]
             finally:
-                if env is not None:
+                if env is not None and env is not self.shared_env:
                     env.close()
         if self.scope in ("devices", "all"):
             recent = self._recently_crawled(previous, now)

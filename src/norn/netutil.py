@@ -84,6 +84,7 @@ DEFAULT_EPHEMERAL_PORT = 49152
 
 
 def protocol_number(protocol: str | int) -> int:
+    """IP protocol number for a name ("tcp"), a digit string or an int. Raises ValueError for an unknown name."""
     if isinstance(protocol, int):
         return protocol
     p = str(protocol).strip().lower()

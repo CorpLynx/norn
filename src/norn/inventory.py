@@ -17,7 +17,7 @@ from typing import Any
 import yaml
 
 from norn.discovery.model import Provenance, normalise_interface
-from norn.discovery.policy import TopologyPolicy, parse_topology
+from norn.discovery.policy import DiscoveryPolicy, TopologyPolicy, parse_discovery, parse_topology
 from norn.errors import InventoryError
 from norn.netutil import longest_match
 
@@ -35,6 +35,7 @@ DEFAULT_ENV = {
 
 
 def default_inventory_path() -> Path:
+    """$NORN_INVENTORY, else ./inventory.yaml, else ~/.norn/inventory.yaml (--inventory overrides all of them)."""
     env = os.environ.get("NORN_INVENTORY")
     if env:
         return Path(env).expanduser()
@@ -89,6 +90,9 @@ class Device:
     secret_env: str | None = None
     api_key_env: str | None = None
     aws: AwsDeviceInfo | None = None
+    # Cisco: the host keys auto-discovery pinned on first use (D29), checked IN ADDITION to known_hosts. Set only by the
+    # effective inventory when `discovery.cisco.host_keys: pin_on_first_use`; a trace reads the file, never writes it.
+    pinned_keys: str | None = None
 
 
 @dataclass
@@ -153,7 +157,7 @@ class Link:
     b: LinkEnd
     # Learned-link fields (docs/discovery-spec.md 7.2). The defaults are what a YAML link has always meant.
     origin: str = "declared"  # declared | learned | inferred
-    kind: str = "unknown"     # ipsec | gre | aws-vpn | prisma | unknown
+    kind: str = "unknown"     # ipsec | gre | aws-vpn | prisma | directconnect | unknown
     oper: str = "unknown"     # up | down | unknown
     id: str = ""
     provenance: tuple[Provenance, ...] = ()
@@ -189,6 +193,9 @@ class PrismaConfig:
 
 @dataclass
 class Inventory:
+    """The parsed inventory plus the lookups the engine needs: which device owns an address, which network an address
+    is in, which link leaves an interface. It is read-only after load, except `merge_discovered` (the address cache)."""
+
     path: Path
     devices: dict[str, Device]
     networks: list[Network]
@@ -200,6 +207,12 @@ class Inventory:
     ambiguous: dict[str, list[dict[str, str]]] = field(default_factory=dict)  # ip -> every claim (device, interface)
     trace_timeout: float = DEFAULT_TRACE_TIMEOUT  # overall seconds per trace; --timeout overrides
     topology: TopologyPolicy | None = None  # the optional `topology:` section; None = declared links only
+    # Auto-discovery (docs/autodiscovery-spec.md). All empty or None for an inventory without a `discovery:` section.
+    discovery: DiscoveryPolicy | None = None  # the optional `discovery:` section
+    unresolved_networks: dict[str, list[str]] = field(default_factory=dict)  # learned prefix -> candidate gateways
+    learned: dict[str, dict] = field(default_factory=dict)  # learned device name -> {state, last_confirmed, sources}
+    disagreements: list[dict] = field(default_factory=list)  # declared vs learned: {kind, key, why}
+    defaults: dict[str, Any] = field(default_factory=dict)  # the file's `defaults:` (names of variables, never secrets)
 
     # ---- lookups -------------------------------------------------------------
     def device(self, name: str) -> Device:
@@ -226,6 +239,16 @@ class Inventory:
             return None
         return next(n for n in self.networks if n.prefix == best)
 
+    def outside_known_networks(self, ip: str) -> bool:
+        """True only for a global unicast address outside every inventory network: the one case where a path that
+        leaves norn's map may be reported EXITED (D19). A private, shared, multicast or reserved address, an address
+        inside an inventory network, or text that is not an IP is internal or unclear: never guess that it left."""
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return addr.is_global and not addr.is_multicast and self.network_for(ip) is None
+
     def account(self, name_or_id: str) -> AwsAccount | None:
         for acct in self.aws_accounts:
             if name_or_id in (acct.name, acct.account_id):
@@ -249,6 +272,9 @@ class Inventory:
         return None
 
     def link_from_device(self, device: str, interface: str | None, next_hop: str | None) -> tuple[Link, LinkEnd] | None:
+        """The declared link on this device's interface (names compared after normalising, so Gi1 == GigabitEthernet1)
+        or reached via this next hop, as (link, far end). The engine goes through `TopologyView`, which adds learned
+        links on top of these declared ones."""
         dev = self.devices.get(device)
         platform = dev.platform if dev else None
         want = normalise_interface(interface, platform).lower() if interface else None
@@ -500,7 +526,13 @@ def _check_external_id(a: dict[str, Any], base_account: Any, where: str) -> None
                              f"{base_account}: external_id_env is required")
 
 
-def load_inventory(path: Path | str | None = None) -> Inventory:
+def load_inventory(path: Path | str | None = None, declared_only: bool = False) -> Inventory:
+    """Parse and validate the YAML inventory, then attach the discovery cache. Every problem is an InventoryError
+    naming the entry (`devices[2]`, `links[0].a`), because an inventory that loads wrongly would send a trace the
+    wrong way. Credentials are never read here: the file names environment variables (`*_env`), D4. Insecure TLS or
+    SSH settings inherited from `defaults:` or `panorama:` are refused unless an explicit NORN_ALLOW_INSECURE_* is set.
+    With a `discovery:` section and a saved estate the result is the effective inventory (declared plus learned,
+    docs/autodiscovery-spec.md section 9) unless `declared_only`; without a `discovery:` section it is exactly the file."""
     path = Path(path).expanduser() if path else default_inventory_path()
     if not path.exists():
         raise InventoryError(
@@ -513,6 +545,9 @@ def load_inventory(path: Path | str | None = None) -> Inventory:
         raise InventoryError(f"{path}: invalid YAML: {exc}") from None
 
     defaults = raw.get("defaults") or {}
+    discovery = parse_discovery(raw.get("discovery"))
+    if discovery is not None and raw.get("topology") is not None and (raw["discovery"] or {}).get("links") is not None:
+        raise InventoryError("give the link policy once: either `topology:` or `discovery.links:`, not both")
 
     panorama = None
     p_raw = raw.get("panorama")
@@ -631,7 +666,7 @@ def load_inventory(path: Path | str | None = None) -> Inventory:
             raise InventoryError(f"{where}: a and b are required")
         link = Link(name=l.get("name") or f"link-{i}", a=_link_end(l["a"], f"{where}.a"), b=_link_end(l["b"], f"{where}.b"))
         for end in (link.a, link.b):
-            if end.device and end.device not in devices:
+            if end.device and end.device not in devices and discovery is None:  # with discovery it may be learned later
                 raise InventoryError(f"{where}: device {end.device!r} is not in devices")
         links.append(link)
 
@@ -667,12 +702,23 @@ def load_inventory(path: Path | str | None = None) -> Inventory:
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 1 <= timeout <= 3600:
         raise InventoryError("trace_timeout must be a number of seconds between 1 and 3600")
 
+    # The discovery cache (`norn inventory discover`) is optional and untrusted: bad entries are dropped with a warning.
     inv = Inventory(path=path, devices=devices, networks=networks, aws_accounts=accounts, links=links, prisma=prisma,
-                    panorama=panorama, trace_timeout=float(timeout), topology=parse_topology(raw.get("topology")))
+                    panorama=panorama, trace_timeout=float(timeout), topology=parse_topology(raw.get("topology")),
+                    discovery=discovery, defaults=defaults if isinstance(defaults, dict) else {})
+    if discovery is not None and inv.topology is None:
+        inv.topology = discovery.links  # `discovery.links:` is the old `topology:` section; discovery implies it
     cache = inv.cache_file()
     if cache.exists():
         raw = _read_json(cache)
         if raw is None:
             warnings.warn(f"discovery cache {cache} is unreadable; ignoring it", stacklevel=2)
         inv.discovered, inv.ambiguous = _parse_cache(raw, devices, complain=True)
+    if discovery is not None and not declared_only:
+        from norn.discovery.effective import effective_inventory
+        from norn.discovery.estate_store import load_estate
+
+        estate = load_estate()
+        if estate is not None:
+            return effective_inventory(inv, estate)
     return inv

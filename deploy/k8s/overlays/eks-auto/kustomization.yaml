@@ -1,0 +1,48 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - storageclass.yaml
+  - ingressclass.yaml
+images:
+  - name: norn-central
+    newName: <account-id>.dkr.ecr.<region>.amazonaws.com/norn-central
+    newTag: "0.0.0"   # pin a tag; add @sha256 digest via digest: when known
+patches:
+  # Use the encrypted gp3 StorageClass defined in storageclass.yaml.
+  - target: {kind: PersistentVolumeClaim, name: norn-central-data}
+    patch: |-
+      - op: add
+        path: /spec/storageClassName
+        value: norn-gp3
+  # Swap the base's nginx annotations for the ALB ones: IP targets, health check on oauth2-proxy's /ping, and an idle
+  # timeout of 180 s because a trace may run its full 120 s deadline (the ALB default is 60 s).
+  - target: {kind: Ingress, name: norn-central}
+    patch: |-
+      - op: replace
+        path: /metadata/annotations
+        value:
+          alb.ingress.kubernetes.io/target-type: ip
+          alb.ingress.kubernetes.io/healthcheck-path: /ping
+          alb.ingress.kubernetes.io/healthcheck-port: "4180"
+          alb.ingress.kubernetes.io/load-balancer-attributes: idle_timeout.timeout_seconds=180
+          alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+      - op: add
+        path: /spec/ingressClassName
+        value: norn-alb
+  # EKS Auto Mode's ALB (target-type ip) reaches the pod from VPC addresses, not from an ingress-controller namespace:
+  # allow 4180 from the VPC, and HTTPS to the VPC for interface endpoints (STS, EC2). 10.60.0.0/16 is the Terraform
+  # default (deploy/terraform, var.vpc_cidr); change both if yours differs.
+  - target: {kind: NetworkPolicy, name: norn-central}
+    patch: |-
+      - op: replace
+        path: /spec/ingress/0/from
+        value:
+          - ipBlock: {cidr: 10.60.0.0/16}
+      - op: add
+        path: /spec/egress/-
+        value:
+          to:
+            - ipBlock: {cidr: 10.60.0.0/16}
+          ports:
+            - {protocol: TCP, port: 443}

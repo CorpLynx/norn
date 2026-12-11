@@ -218,6 +218,9 @@ def _markers() -> str:
 
 
 def render_svg(pm: PathMap, *, header: bool = True) -> str:
+    """The map as one standalone SVG string. Every value that came from a trace goes through `_t` (html.escape) before it
+    is placed in markup (rule 10). `header=False` drops the title strip: the web UI and the HTML viewer show the outcome
+    elsewhere. Elements for a hop carry `data-hop` so the viewers can select them."""
     top = 62 if header else 0
     width, height = pm.width, pm.height + top
     parts = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width:.0f} {height:.0f}" '

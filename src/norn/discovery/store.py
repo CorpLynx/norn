@@ -43,6 +43,9 @@ class RunRecord:
 
 @dataclass
 class StoreState:
+    """The whole file: the last KEEP_RUNS crawl runs, every stored link (declared-link confirmations first), the neighbour
+    candidates, and the SSH auth cooldowns."""
+
     runs: list[RunRecord] = field(default_factory=list)
     links: list[Link] = field(default_factory=list)
     candidates: list[Candidate] = field(default_factory=list)
@@ -117,6 +120,9 @@ def parse_state(raw: Any, inv: Inventory) -> StoreState:
 
 
 class TopologyStore:
+    """topology.json in the cache directory (`default_path`). load() never raises: an unusable file is ignored with a
+    warning and the store reads as empty. save() is atomic and refuses a symlinked directory."""
+
     def __init__(self, inv: Inventory, path: Path | None = None) -> None:
         self.inv = inv
         self.path = path or default_path()

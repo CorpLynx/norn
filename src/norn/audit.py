@@ -13,6 +13,7 @@ import getpass
 import json
 import logging
 import os
+import sys
 import time
 from collections.abc import Iterator
 from logging.handlers import RotatingFileHandler
@@ -22,6 +23,9 @@ DEFAULT_PATH = "~/.local/state/norn/audit.log"
 MAX_REQUEST = 1000  # characters kept per request
 _mode: contextvars.ContextVar[str] = contextvars.ContextVar("norn_audit_mode", default="trace")
 _direction: contextvars.ContextVar[str | None] = contextvars.ContextVar("norn_audit_direction", default=None)
+_actor: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar("norn_audit_actor", default=None)
+_ENV_ACTOR = (("actor", "NORN_AUDIT_ACTOR"), ("actor_id", "NORN_AUDIT_ACTOR_ID"), ("role", "NORN_AUDIT_ROLE"),
+              ("job", "NORN_AUDIT_JOB"))
 _handlers: dict[str, RotatingFileHandler] = {}
 _demo = False  # set by the demo lab: records then carry demo=true so they are not read as real device activity
 
@@ -66,7 +70,30 @@ def direction(name: str) -> Iterator[None]:
         _direction.reset(token)
 
 
+@contextlib.contextmanager
+def actor(id: str, name: str, role: str, job: str | None = None) -> Iterator[None]:  # noqa: A002
+    """Label records written inside the block with who asked (Norn Central). A worker thread sets this itself."""
+    values = {"actor": name, "actor_id": id, "role": role}
+    if job:
+        values["job"] = job
+    token = _actor.set(values)
+    try:
+        yield
+    finally:
+        _actor.reset(token)
+
+
+def current_actor() -> dict[str, str] | None:
+    """The actor fields in effect: the context if set, else NORN_AUDIT_* variables, else None."""
+    ctx = _actor.get()
+    if ctx is not None:
+        return dict(ctx)
+    env = {key: os.environ[var] for key, var in _ENV_ACTOR if os.environ.get(var)}
+    return env or None
+
+
 def _handler() -> RotatingFileHandler:
+    """The rotating file handler for the current NORN_AUDIT_LOG path (one per path; tests change the variable)."""
     path = os.path.expanduser(os.environ.get("NORN_AUDIT_LOG") or DEFAULT_PATH)
     if path not in _handlers:
         folder = os.path.dirname(path) or "."
@@ -95,8 +122,47 @@ def log(kind: str, device: str, request: str, status: str) -> None:
             record["direction"] = _direction.get()
         if _demo:
             record["demo"] = True
-        _handler().handle(logging.makeLogRecord({"msg": json.dumps(record), "levelno": logging.INFO}))
+        who = current_actor()
+        if who:
+            record.update(who)
+        _emit(record)
     except Exception:  # noqa: S110  audit failure must never break a trace
+        pass
+
+
+def _emit(record: dict[str, Any]) -> None:
+    line = json.dumps(record)
+    _handler().handle(logging.makeLogRecord({"msg": line, "levelno": logging.INFO}))
+    if os.environ.get("NORN_AUDIT_STDOUT") == "1":
+        with contextlib.suppress(Exception):
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+
+
+def write_record(record: dict[str, Any]) -> None:
+    """Write an already-formed record (merging job audit files). Needs string ts, kind, request and status."""
+    if not isinstance(record, dict) or not all(isinstance(record.get(k), str) for k in ("ts", "kind", "request", "status")):
+        raise ValueError("audit record needs string ts, kind, request and status")
+    try:
+        _emit(dict(record))
+    except Exception:  # noqa: S110  audit failure must never break the caller
+        pass
+
+
+def event(name: str, /, **fields: Any) -> None:
+    """A Norn Central event record (kind "central"). Fields must be JSON scalars; never tokens or credentials."""
+    status = fields.pop("status", "ok")
+    for key, value in fields.items():
+        if value is not None and not isinstance(value, (str, int, float, bool)):
+            raise ValueError(f"audit event field {key!r} must be a string, number, boolean or None")
+    record: dict[str, Any] = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "pid": os.getpid(), **fields,
+                              "kind": "central", "request": str(name)[:MAX_REQUEST], "status": str(status)}
+    who = current_actor()
+    if who:
+        record.update(who)
+    try:
+        _emit(record)
+    except Exception:  # noqa: S110
         pass
 
 

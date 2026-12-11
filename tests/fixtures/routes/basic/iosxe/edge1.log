@@ -1,0 +1,79 @@
+edge1#terminal length 0
+edge1#show ip route
+Codes: L - local, C - connected, S - static, R - RIP, M - mobile, B - BGP
+       D - EIGRP, EX - EIGRP external, O - OSPF, IA - OSPF inter area
+       N1 - OSPF NSSA external type 1, N2 - OSPF NSSA external type 2
+       E1 - OSPF external type 1, E2 - OSPF external type 2, m - OMP
+       n - NAT, Ni - NAT inside, No - NAT outside, Nd - NAT DIA
+       i - IS-IS, su - IS-IS summary, L1 - IS-IS level-1, L2 - IS-IS level-2
+       ia - IS-IS inter area, * - candidate default, U - per-user static route
+       H - NHRP, G - NHRP registered, g - NHRP registration summary
+       o - ODR, P - periodic downloaded static route, l - LISP
+       a - application route
+       + - replicated route, % - next hop override, p - overrides from PfR
+       & - replicated local route overrides by connected
+
+Gateway of last resort is 198.51.100.1 to network 0.0.0.0
+
+S*    0.0.0.0/0 [1/0] via 198.51.100.1
+      10.0.0.0/8 is variably subnetted, 9 subnets, 4 masks
+C        10.0.0.0/30 is directly connected, GigabitEthernet2
+L        10.0.0.1/32 is directly connected, GigabitEthernet2
+O IA     10.20.0.0/16 [110/2] via 10.0.0.2, 00:12:11, GigabitEthernet2
+O E2     10.30.0.0/16 [110/20] via 10.0.0.2, 00:12:11, GigabitEthernet2
+                      [110/20] via 10.0.4.2, 00:12:11, GigabitEthernet4
+B        10.40.0.0/16 [200/0] via 10.255.0.9, 1d02h
+C        10.0.4.0/30 is directly connected, GigabitEthernet4
+L        10.0.4.1/32 is directly connected, GigabitEthernet4
+S        10.99.0.0/16 is directly connected, Null0
+C        10.255.0.1/32 is directly connected, Loopback0
+D EX     172.16.0.0/16 
+           [170/2816] via 10.0.4.2, 00:01:02, GigabitEthernet4
+      172.31.0.0/24 is subnetted, 2 subnets
+S        172.31.0.0 [1/0] via 10.0.0.2
+S        172.31.1.0 [1/0] via 10.0.0.2, GigabitEthernet2
+      198.51.100.0/24 is variably subnetted, 2 subnets, 2 masks
+C        198.51.100.0/29 is directly connected, GigabitEthernet1
+L        198.51.100.2/32 is directly connected, GigabitEthernet1
+edge1#show ip route vrf CUST-A
+
+Routing Table: CUST-A
+Codes: L - local, C - connected, S - static, R - RIP, M - mobile, B - BGP
+       D - EIGRP, EX - EIGRP external, O - OSPF, IA - OSPF inter area
+
+Gateway of last resort is not set
+
+      10.0.0.0/8 is variably subnetted, 3 subnets, 2 masks
+C        10.50.1.0/24 is directly connected, GigabitEthernet3
+L        10.50.1.1/32 is directly connected, GigabitEthernet3
+B        10.40.0.0/16 [20/0] via 10.255.0.9 (default), 00:01:00
+edge1#show ipv6 route
+IPv6 Routing Table - default - 4 entries
+Codes: C - Connected, L - Local, S - Static, U - Per-user Static route
+       B - BGP, R - RIP, H - NHRP, I1 - ISIS L1
+       O - OSPF Intra, OI - OSPF Inter, OE1 - OSPF ext 1, OE2 - OSPF ext 2
+S   ::/0 [1/0]
+     via 2001:DB8:FFFF::1
+C   2001:DB8:1::/64 [0/0]
+     via GigabitEthernet2, directly connected
+L   2001:DB8:1::1/128 [0/0]
+     via GigabitEthernet2, receive
+O   2001:DB8:20::/48 [110/2]
+     via FE80::2, GigabitEthernet2
+edge1#show ip interface
+GigabitEthernet1 is up, line protocol is up
+  Internet address is 198.51.100.2/29
+  Broadcast address is 255.255.255.255
+  MTU is 1500 bytes
+GigabitEthernet2 is up, line protocol is up
+  Description: to core
+  Internet address is 10.0.0.1/30
+  Secondary address 10.0.9.1/24
+  Broadcast address is 255.255.255.255
+GigabitEthernet3 is up, line protocol is up
+  Internet address is 10.50.1.1/24
+  Broadcast address is 255.255.255.255
+  VPN Routing/Forwarding "CUST-A"
+GigabitEthernet5 is administratively down, line protocol is down
+  Internet protocol processing disabled
+edge1#

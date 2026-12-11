@@ -10,6 +10,7 @@ import json
 import os
 import re
 import socket
+import threading
 import warnings
 from importlib import resources
 from concurrent.futures import ThreadPoolExecutor
@@ -17,23 +18,28 @@ from dataclasses import dataclass
 from typing import Any
 
 from norn import audit
-from norn.errors import CredentialError, Deadline, NornError, ReadOnlyViolation
+from norn.errors import CredentialError, Deadline, DeviceError, NornError, ReadOnlyViolation
 from norn.inventory import AwsAccount, Inventory
 from norn.models import Evidence, Flow, Hop, Outcome, Status
 from norn.netutil import DEFAULT_EPHEMERAL_PORT, protocol_number
 from norn.discovery.observe.aws import keep_fields
 from norn.discovery.view import Unusable, declared_only, found_status_and_details
-from norn.readonly import check_aws_operation, install_aws_guard
+from norn.readonly import (check_aws_operation, check_aws_org_operation, install_aws_base_guard,
+                           install_aws_guard, install_aws_org_guard)
 from norn.steps import AwsAt, DeviceAt, PrismaAt, StepResult, ipv6_unknown
 
-MAX_AWS_STEPS = 40
+MAX_AWS_STEPS = 40  # route-lookup recursion guard for _route_from_subnet loops (NAT / GWLB / appliance re-entry)
 ASSUME_DURATION = 900  # seconds; the shortest STS allows. Expired sessions are re-assumed once.
 _SESSION_POLICY_NAME = "norn-readonly-policy.json"  # packaged in norn/data
+_ORG_POLICY_NAME = "norn-org-reader-policy.json"  # packaged in norn/data: the NornOrgReader session policy
 _SESSION_POLICY_MAX = 2048  # STS limit on the packed inline session policy (characters)
 
 
 def session_name() -> str:
-    """norn-<user>-<host> for CloudTrail attribution: [\\w+=,.@-], at most 64 characters."""
+    """norn-<actor> (Norn Central) or norn-<user>-<host> for CloudTrail attribution: [\\w+=,.@-], at most 64 chars."""
+    who = audit.current_actor()
+    if who and who.get("actor"):
+        return re.sub(r"[^\w+=,.@-]", "-", f"norn-{who['actor']}")[:64]
     try:
         user = os.environ.get("USER") or os.getlogin()
     except OSError:
@@ -53,17 +59,17 @@ class AmbiguousEni(NornError):
     """Several ENIs own the same IP (overlapping address space across accounts/VPCs)."""
 
 
-def session_policy() -> str | None:
+def session_policy(name: str = _SESSION_POLICY_NAME) -> str | None:
     """The read-only IAM policy as a compact inline session policy. Fails closed: if it cannot be
     loaded or exceeds the STS limit, raise CredentialError (no AssumeRole without it) unless the env
     NORN_ALLOW_NO_SESSION_POLICY=1 is set, which warns and returns None."""
     try:
-        doc = json.dumps(json.loads(resources.files("norn.data").joinpath(_SESSION_POLICY_NAME).read_text()),
+        doc = json.dumps(json.loads(resources.files("norn.data").joinpath(name).read_text()),
                          separators=(",", ":"))
         problem = (f"session policy exceeds the {_SESSION_POLICY_MAX}-character STS limit"
                    if len(doc) > _SESSION_POLICY_MAX else "")
     except (OSError, ValueError, ModuleNotFoundError):
-        doc, problem = "", "session policy file norn/data/" + _SESSION_POLICY_NAME + " could not be loaded"
+        doc, problem = "", "session policy file norn/data/" + name + " could not be loaded"
     if not problem:
         return doc
     if os.environ.get("NORN_ALLOW_NO_SESSION_POLICY") == "1":
@@ -76,6 +82,10 @@ def session_policy() -> str | None:
 
 # ==== sessions ======================================================================
 class AwsEnv:
+    """Everything the walker needs from AWS: sessions per account (AssumeRole), cached read-only calls with audit
+    and evidence, and ENI / subnet / route-table lookups. All calls go through `call()`, which applies the exact
+    (service, operation) allowlist whether the answer comes from boto3 or from the simulation backend (D3)."""
+
     # Simulation seam (used by the demo lab and tests): a factory returning an object with
     # .call(account_id, region, op, params) -> dict. When set, boto3 is never used.
     backend_override: Any = None
@@ -85,6 +95,9 @@ class AwsEnv:
         self.inv = inv
         self._sessions: dict[str, Any] = {}
         self._clients: dict[tuple[str, str, str], Any] = {}
+        self._org_sessions: dict[str, Any] = {}  # NornOrgReader sessions by role ARN (discovery, org_call)
+        # find_eni searches accounts from a thread pool: without this, two threads could assume the same role twice.
+        self._lock = threading.RLock()
         self._cache: dict[str, Any] = {}
         self.evidence: list[Evidence] = []
         self._backend = AwsEnv.backend_override(self) if AwsEnv.backend_override else None
@@ -92,14 +105,15 @@ class AwsEnv:
             import boto3  # lazy: slow import
 
             self._boto3 = boto3
-            self.base = install_aws_guard(boto3.Session())
+            # The base identity may come from a web identity token (EKS IRSA): its guard allows that one exchange (D26).
+            self.base = install_aws_base_guard(boto3.Session())
 
     def close(self) -> None:
         """Close the botocore clients this object created and drop cached sessions. Idempotent, never raises.
         A backend_override is owned by whoever installed it and is left alone. The env stays usable:
         sessions and clients are recreated on demand."""
         clients, self._clients = self._clients, {}
-        self._sessions = {}
+        self._sessions, self._org_sessions = {}, {}
         if self._backend is not None:
             return
         for c in clients.values():
@@ -118,8 +132,16 @@ class AwsEnv:
         return acct
 
     def session(self, account_id: str) -> Any:
-        if account_id in self._sessions:
+        """The boto3 session for an inventory account: AssumeRole with the packaged read-only policy as an inline
+        session policy (so the session is read-only even if the role is not), else a named profile, else the base
+        identity. Every session gets the botocore before-call guard. The AssumeRole call is audited: it is the one
+        call that mints credentials."""
+        with self._lock:
+            if account_id not in self._sessions:
+                self._sessions[account_id] = self._new_session(account_id)
             return self._sessions[account_id]
+
+    def _new_session(self, account_id: str) -> Any:
         acct = self.account(account_id)
         if acct.role_arn:
             params = {"RoleArn": acct.role_arn, "RoleSessionName": session_name(), "DurationSeconds": ASSUME_DURATION}
@@ -131,10 +153,20 @@ class AwsEnv:
                 if not ext:
                     raise CredentialError(f"environment variable {acct.external_id_env} (external id) is not set")
                 params["ExternalId"] = ext
+            # What the audit trail may hold: never the external id's value or the policy text.
+            request = "sts.AssumeRole " + json.dumps({
+                "RoleArn": acct.role_arn, "RoleSessionName": params["RoleSessionName"],
+                "DurationSeconds": ASSUME_DURATION, "ExternalId": "set" if "ExternalId" in params else "none",
+                "Policy": "norn read-only session policy" if policy else "none"})
             try:
                 creds = self.base.client("sts", config=boto_config()).assume_role(**params)["Credentials"]
+            except ReadOnlyViolation as exc:
+                audit.refused(exc, "aws", account_id, request)
+                raise
             except Exception as exc:
+                audit.log("aws", account_id, request, "error")
                 raise CredentialError(f"assume role {acct.role_arn} failed: {exc}") from None
+            audit.log("aws", account_id, request, "ok")
             sess = self._boto3.Session(aws_access_key_id=creds["AccessKeyId"],
                                        aws_secret_access_key=creds["SecretAccessKey"],
                                        aws_session_token=creds["SessionToken"])
@@ -142,17 +174,109 @@ class AwsEnv:
             sess = self._boto3.Session(profile_name=acct.profile)
         else:
             sess = self.base
-        install_aws_guard(sess)
-        self._sessions[account_id] = sess
+        if sess is not self.base:  # the base already has its own guard; the strict one would refuse its web identity
+            install_aws_guard(sess)
         return sess
+
+    def _org_session(self, role_arn: str, external_id_env: str | None) -> Any:
+        """The NornOrgReader session (auto-discovery, decision C): AssumeRole from the base session with the packaged
+        org-reader policy as the inline session policy (fails closed, like session_policy()), and the Organizations
+        guard, which allows nothing else. Audited like _new_session; never the external id or the policy text."""
+        with self._lock:
+            if role_arn in self._org_sessions:
+                return self._org_sessions[role_arn]
+            params: dict[str, Any] = {"RoleArn": role_arn, "RoleSessionName": session_name(),
+                                      "DurationSeconds": ASSUME_DURATION}
+            policy = session_policy(_ORG_POLICY_NAME)
+            if policy:
+                params["Policy"] = policy
+            if external_id_env:
+                ext = os.environ.get(external_id_env)
+                if not ext:
+                    raise CredentialError(f"environment variable {external_id_env} (external id) is not set")
+                params["ExternalId"] = ext
+            request = "sts.AssumeRole " + json.dumps({
+                "RoleArn": role_arn, "RoleSessionName": params["RoleSessionName"], "DurationSeconds": ASSUME_DURATION,
+                "ExternalId": "set" if "ExternalId" in params else "none",
+                "Policy": "norn org-reader session policy" if policy else "none"})
+            try:
+                creds = self.base.client("sts", config=boto_config()).assume_role(**params)["Credentials"]
+            except ReadOnlyViolation as exc:
+                audit.refused(exc, "aws", "organizations", request)
+                raise
+            except Exception as exc:
+                audit.log("aws", "organizations", request, "error")
+                raise CredentialError(f"assume role {role_arn} failed: {exc}") from None
+            audit.log("aws", "organizations", request, "ok")
+            sess = install_aws_org_guard(self._boto3.Session(aws_access_key_id=creds["AccessKeyId"],
+                                                             aws_secret_access_key=creds["SecretAccessKey"],
+                                                             aws_session_token=creds["SessionToken"]))
+            self._org_sessions[role_arn] = sess
+            return sess
+
+    def org_call(self, role_arn: str, op: str, external_id_env: str | None = None, **params: Any) -> dict[str, Any]:
+        """One AWS Organizations read through the NornOrgReader role (`organizations:ListAccounts`, `DescribeOrganization`
+        only). Same path as call(): cache, deadline, guard, keep-list (cuts the e-mail addresses before the cache,
+        evidence or audit), then _record. Paginated operations are merged."""
+        key = json.dumps(["org", role_arn, op, params], sort_keys=True, default=str)
+        if key in self._cache:
+            return self._cache[key]
+        if self.deadline:
+            self.deadline.check()
+        management = role_arn.split(":")[4] if role_arn.count(":") >= 5 else "organizations"
+        try:
+            api_name = "".join(part.title() for part in op.split("_"))
+            if self._backend is not None:
+                check_aws_org_operation("organizations", api_name)
+                result = self._backend.call(management, "us-east-1", op, dict(params))
+            else:
+                result = self._org_boto_call(role_arn, external_id_env, op, params)
+            result = keep_fields("organizations", api_name, result)
+        except ReadOnlyViolation as exc:
+            audit.refused(exc, "aws", "organizations", f"organizations.{op}")
+            raise
+        except Exception:
+            audit.log("aws", "organizations", f"organizations.{op} {json.dumps(params, default=str)}", "error")
+            raise
+        return self._record(key, management, "us-east-1", "organizations", op, params, result)
+
+    def _org_boto_call(self, role_arn: str, external_id_env: str | None, op: str, params: dict[str, Any],
+                       _retry: bool = True) -> dict[str, Any]:
+        client = self._org_session(role_arn, external_id_env).client("organizations", region_name="us-east-1",
+                                                                     config=boto_config())
+        try:
+            if client.can_paginate(op):
+                result: dict[str, Any] = {}
+                for page in client.get_paginator(op).paginate(**params):
+                    for k, v in page.items():
+                        if isinstance(v, list):
+                            result.setdefault(k, []).extend(v)
+                        elif k != "ResponseMetadata":
+                            result.setdefault(k, v)
+            else:
+                result = getattr(client, op)(**params)
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+            if not (_retry and code in ("ExpiredToken", "ExpiredTokenException")):
+                raise
+            with self._lock:
+                self._org_sessions.pop(role_arn, None)
+            return self._org_boto_call(role_arn, external_id_env, op, params, _retry=False)
+        result.pop("ResponseMetadata", None)
+        return result
 
     def client(self, account_id: str, region: str, service: str = "ec2") -> Any:
         key = (account_id, region, service)
-        if key not in self._clients:
-            self._clients[key] = self.session(account_id).client(service, region_name=region, config=boto_config())
-        return self._clients[key]
+        with self._lock:
+            if key not in self._clients:
+                self._clients[key] = self.session(account_id).client(service, region_name=region,
+                                                                     config=boto_config())
+            return self._clients[key]
 
     def call(self, account_id: str, region: str, op: str, service: str = "ec2", **params: Any) -> dict[str, Any]:
+        """One read-only API call. `op` is the snake_case boto3 method; the allowlist is checked on its PascalCase API
+        name. Order: cache, deadline/cancel check, call (guarded), keep-list filter for secret-bearing answers, then
+        cache + audit + evidence (_record). Paginated operations are merged into one answer."""
         key = json.dumps([account_id, region, service, op, params], sort_keys=True, default=str)
         if key in self._cache:
             return self._cache[key]
@@ -184,13 +308,15 @@ class AwsEnv:
             if not (_retry and code in ("ExpiredToken", "ExpiredTokenException")):
                 raise
         # Session credentials expired: drop this account's session and clients, re-assume once.
-        self._sessions.pop(account_id, None)
-        self._clients = {k: v for k, v in self._clients.items() if k[0] != account_id}
+        with self._lock:
+            self._sessions.pop(account_id, None)
+            self._clients = {k: v for k, v in self._clients.items() if k[0] != account_id}
         return self._boto_call(account_id, region, op, service, params, _retry=False)
 
     def _boto_call_once(self, account_id: str, region: str, op: str, service: str,
                         params: dict[str, Any]) -> dict[str, Any]:
         client = self.client(account_id, region, service)
+        # Merge every page of list-valued keys so callers never see a silently truncated answer.
         if client.can_paginate(op):
             result: dict[str, Any] = {}
             for page in client.get_paginator(op).paginate(**params):
@@ -208,6 +334,7 @@ class AwsEnv:
         audit.log("aws", account_id, f"{service}.{op} {json.dumps(params, default=str)}", "ok")
         acct = self.inv.account(account_id)
         label = f"{acct.name if acct else account_id}/{region}"
+        # Evidence keeps the first 1500 characters of the answer (AGENTS.md rule 9); the cached result is complete.
         self.evidence.append(Evidence(label, f"{service}.{op} {json.dumps(params, default=str)}",
                                       json.dumps(result, default=str)[:1500]))
         return result
@@ -223,6 +350,8 @@ class AwsEnv:
         `vpc_id` narrows the search when the caller knows the VPC: private ranges overlap across accounts
         and VPCs. If several different ENIs still own the IP this raises AmbiguousEni (listing them)
         instead of picking one."""
+        # An IP may be a private address or an Elastic IP / public address (hence the two filters below). The search
+        # fans out over every (account, region) because the inventory does not say where an address lives.
         targets = only or self.targets()
         vpc = [{"Name": "vpc-id", "Values": [vpc_id]}] if vpc_id else []
 
@@ -259,6 +388,7 @@ class AwsEnv:
         return self.call(acct, region, "describe_subnets", SubnetIds=[subnet_id])["Subnets"][0]
 
     def route_table(self, acct: str, region: str, subnet_id: str, vpc_id: str) -> dict[str, Any]:
+        """The table that governs a subnet: its explicit association, else the VPC's main table (AWS semantics)."""
         explicit = self.call(acct, region, "describe_route_tables",
                              Filters=[{"Name": "association.subnet-id", "Values": [subnet_id]}]).get("RouteTables", [])
         if explicit:
@@ -271,6 +401,7 @@ class AwsEnv:
         return main[0]
 
     def nacl(self, acct: str, region: str, subnet_id: str) -> dict[str, Any] | None:
+        """The subnet's network ACL (every subnet has exactly one; None only if AWS returns none)."""
         acls = self.call(acct, region, "describe_network_acls",
                          Filters=[{"Name": "association.subnet-id", "Values": [subnet_id]}]).get("NetworkAcls", [])
         return acls[0] if acls else None
@@ -283,8 +414,12 @@ class AwsEnv:
     def prefix_list(self, acct: str, region: str, pl_id: str) -> list[str]:
         try:
             entries = self.call(acct, region, "get_managed_prefix_list_entries", PrefixListId=pl_id).get("Entries", [])
-        except Exception:
-            return []
+        except NornError:  # read-only refusal, deadline, cancel, credentials: never swallowed
+            raise
+        except Exception as exc:  # noqa: BLE001
+            # A prefix list that could not be read is not an empty one: "no entries" would be a confident no-match.
+            raise DeviceError(f"prefix list {pl_id} could not be read ({type(exc).__name__}: {exc}); "
+                              "its entries are unknown, so rules and routes using it cannot be judged") from None
         return [e["Cidr"] for e in entries]
 
     def tgw_owner(self, acct: str, region: str, tgw_id: str) -> str:
@@ -352,13 +487,18 @@ def _port_matches(flow_proto: int, port: int | None, lo: int | None, hi: int | N
 class Decision:
     allowed: bool
     detail: str
+    uncertain: bool = False  # not allowed on what was verified, but a rule could allow it (never a confident deny)
 
 
 def evaluate_sg(env: AwsEnv, acct: str, region: str, groups: list[dict[str, Any]], *, egress: bool,
-                peer_ip: str, peer_sgs: set[str], flow: Flow) -> Decision:
+                peer_ip: str, peer_sgs: set[str], flow: Flow, own_vpc: str | None = None,
+                peer_vpc: str | None = None, crossed_pcx: frozenset[str] = frozenset()) -> Decision:
+    """First allowing rule wins. A rule that references a security group is honoured by AWS only inside one VPC or
+    across an active peering connection (here: one this walk crossed); anything else is UNCERTAIN, never a match."""
     proto = protocol_number(flow.protocol)
     port = flow.dst_port
     addr = ipaddress.ip_address(peer_ip)
+    unsure: list[str] = []
     for sg in groups:
         perms = sg.get("IpPermissionsEgress" if egress else "IpPermissions", [])
         for perm in perms:
@@ -377,14 +517,29 @@ def evaluate_sg(env: AwsEnv, acct: str, region: str, groups: list[dict[str, Any]
                     if addr in ipaddress.ip_network(cidr):
                         return Decision(True, f"{sg['GroupId']} prefix list {pl['PrefixListId']} ({cidr})")
             for pair in perm.get("UserIdGroupPairs", []):
-                if pair.get("GroupId") in peer_sgs:
+                if pair.get("GroupId") not in peer_sgs:
+                    continue
+                if own_vpc and peer_vpc and own_vpc == peer_vpc:
                     return Decision(True, f"{sg['GroupId']} references {pair['GroupId']}")
+                pcx = pair.get("VpcPeeringConnectionId")
+                if pcx and pcx in crossed_pcx and pair.get("PeeringStatus", "active") == "active":
+                    return Decision(True, f"{sg['GroupId']} references {pair['GroupId']} across peering {pcx}")
+                unsure.append(f"{sg['GroupId']} references {pair['GroupId']} but the peer ENI is in "
+                              f"{peer_vpc or 'an unknown VPC'}, not {own_vpc or 'the rule owner VPC'}: AWS honours a "
+                              "security-group reference only within a VPC, over an active peering connection, or over a "
+                              "Transit Gateway with security-group referencing enabled; not verified")
+    if unsure:
+        return Decision(False, "; ".join(unsure), uncertain=True)
     ids = ", ".join(g["GroupId"] for g in groups)
     return Decision(False, f"no {'egress' if egress else 'ingress'} rule in {ids} allows "
                            f"{flow.protocol}/{port or 'any'} {'to' if egress else 'from'} {peer_ip}")
 
 
-def evaluate_nacl(nacl: dict[str, Any], *, egress: bool, peer_ip: str, protocol: str, port: int | None) -> Decision:
+def evaluate_nacl(nacl: dict[str, Any], *, egress: bool, peer_ip: str, protocol: str, port: int | None,
+                  reply: bool = False) -> Decision:
+    """Network ACL evaluation: entries of one direction in rule-number order, first match wins (allow or deny). Unlike
+    security groups, a NACL has deny rules and is stateless, so the return flow is checked separately by the caller.
+    Rule 32767 is the built-in `*` deny; no match is an implicit deny."""
     proto = protocol_number(protocol)
     addr = ipaddress.ip_address(peer_ip)
     entries = sorted((e for e in nacl.get("Entries", []) if e.get("Egress") == egress), key=lambda e: e["RuleNumber"])
@@ -400,7 +555,7 @@ def evaluate_nacl(nacl: dict[str, Any], *, egress: bool, peer_ip: str, protocol:
         pr = e.get("PortRange")
         if proto in (6, 17) and pr and not _port_matches(proto, port, pr.get("From"), pr.get("To")):
             continue
-        if proto == 1 and e.get("IcmpTypeCode") and e["IcmpTypeCode"].get("Type") not in (-1, 8, None):
+        if proto == 1 and e.get("IcmpTypeCode") and e["IcmpTypeCode"].get("Type") not in (-1, 0 if reply else 8, None):  # echo-reply on a return flow
             continue
         rule = "*" if e["RuleNumber"] == 32767 else e["RuleNumber"]
         return Decision(e["RuleAction"] == "allow", f"{nacl['NetworkAclId']} {'out' if egress else 'in'} rule {rule} "
@@ -409,6 +564,10 @@ def evaluate_nacl(nacl: dict[str, Any], *, egress: bool, peer_ip: str, protocol:
 
 
 def lookup_route(env: AwsEnv, acct: str, region: str, rtb: dict[str, Any], ip: str) -> dict[str, Any] | None:
+    """Longest-prefix match of `ip` over a VPC route table, including routes whose destination is a managed prefix
+    list (each of its CIDRs competes on its own prefix length). The `local` route is just the VPC CIDR with target
+    `local`, so it wins over broader routes by length. Ties on length keep the first route listed. The result carries
+    `_matched`, the CIDR that matched. State (active / blackhole) is left to the caller."""
     addr = ipaddress.ip_address(ip)
     best: tuple[int, dict[str, Any]] | None = None
     for r in rtb.get("Routes", []):
@@ -427,6 +586,8 @@ def lookup_route(env: AwsEnv, acct: str, region: str, rtb: dict[str, Any], ip: s
 
 
 def route_target(route: dict[str, Any]) -> tuple[str, str]:
+    """(kind, id) of a route's target. A route has exactly one target key; `GatewayId` is overloaded (local, igw-,
+    vgw-, and sometimes vpce-), so it is told apart by prefix. Unknown kinds return "unknown" and become UNKNOWN hops."""
     for key in ("TransitGatewayId", "NatGatewayId", "VpcPeeringConnectionId", "NetworkInterfaceId", "InstanceId",
                 "VpcEndpointId", "LocalGatewayId", "CarrierGatewayId", "CoreNetworkArn", "EgressOnlyInternetGatewayId"):
         if route.get(key):
@@ -466,7 +627,13 @@ def _arn_name(arn: str) -> str:
 
 # ==== walker ======================================================================================
 class AwsWalker:
-    """Walks a flow through AWS until it is delivered, blocked, leaves AWS, or reaches a firewall."""
+    """Walks a flow through AWS until it is delivered, blocked, leaves AWS, or reaches a firewall.
+
+    One AwsWalker serves one `walk()` call, which is one AWS stretch of a trace: from an ENI, a subnet, a TGW
+    attachment or a VGW, through route tables, NACLs, security groups, TGWs, NAT, endpoints and load balancers, until
+    something ends it. The result is hops plus an outcome, or a `next` position outside AWS (an inventory device, a
+    Prisma service connection, or a GWLB firewall that resumes in AWS afterwards). The flow can be rewritten on the
+    way (NAT gateway SNAT, NLB DNAT)."""
 
     # Components that live at region level, outside any VPC (for map grouping).
     REGIONAL = {"tgw", "tgw-route-table", "exit"}
@@ -476,6 +643,9 @@ class AwsWalker:
         self.env, self.inv, self.check_return = env, inv, check_return
         # Return trace only: ENI -> forward hop whose security-group PASS makes this reply allowed (symmetry.py).
         self.stateful_replies = stateful_replies or {}
+        self._crossed_pcx: set[str] = set()  # peering connections this walk crossed (honours SG references)
+        self._nat_public: dict[tuple[str, str], str | None] = {}  # (vpc, NAT private ip) -> its public IP
+        self._sg_uncertain = False
         self.view = view if view is not None else declared_only(inv)
         self.tagged = view is not None and inv.topology is not None
         self._mark = 0
@@ -488,6 +658,8 @@ class AwsWalker:
         self._region, self._vpc = region, vpc
 
     # ---- hop helpers --------------------------------------------------------------------------
+    # Evidence is attributed to the hop that follows the calls: `_mark` is the evidence index where the previous hop
+    # ended, so each hop carries only the API calls made since then.
     def _hop(self, acct: str, component: str, node: str, status: Status, summary: str, *,
              vpc: str | None = None, **kw: Any) -> Hop:
         a = self.inv.account(acct)
@@ -506,7 +678,13 @@ class AwsWalker:
 
     def _cross(self, acct: str, region: str, flow: Flow, from_subnet: str | None, to_subnet: str | None,
                hops: list[Hop], warnings: list[str], *, leaving_vpc: bool = False) -> bool:
-        """NACL checks when traffic moves between subnets. Returns False if blocked."""
+        """NACL checks when traffic moves between subnets. Returns False if blocked.
+
+        Leaving a subnet checks its outbound rules against the destination; entering one checks its inbound rules
+        against the source. Traffic that stays in one subnet never crosses a NACL. `leaving_vpc` is the TGW case: an
+        attachment placed in the source's own subnet still has its inbound rules applied (AWS TGW NACL docs). When the
+        forward check passes, the return direction is checked with the source port (or the assumed ephemeral port) and
+        a failure there is a WARN, not a BLOCK, because Norn does not know the real reply port."""
         if from_subnet and to_subnet and from_subnet == to_subnet and not leaving_vpc:
             return True
         checks = []
@@ -521,7 +699,8 @@ class AwsWalker:
             if not nacl:
                 continue
             nacl_vpc = nacl.get("VpcId")
-            d = evaluate_nacl(nacl, egress=egress, peer_ip=peer, protocol=flow.protocol, port=flow.dst_port)
+            d = evaluate_nacl(nacl, egress=egress, peer_ip=peer, protocol=flow.protocol, port=flow.dst_port,
+                              reply=flow.reply)
             details = [f"subnet {subnet_id}"]
             status = Status.PASS if d.allowed else Status.BLOCK
             if d.allowed and self.check_return and protocol_number(flow.protocol) in (6, 17):
@@ -542,6 +721,8 @@ class AwsWalker:
 
     def _sg_check(self, acct: str, region: str, eni: dict[str, Any], flow: Flow, *, egress: bool,
                   peer_eni: dict[str, Any] | None, hops: list[Hop]) -> bool:
+        """Security-group check on one ENI, one direction; appends a hop and returns True when allowed. An uncertain
+        verdict (an unverifiable group reference) returns False with an UNKNOWN hop; walk() turns that into INCOMPLETE."""
         sg_ids = [g["GroupId"] for g in eni.get("Groups", [])]
         if not sg_ids:
             return True
@@ -561,10 +742,15 @@ class AwsWalker:
         groups = self.env.security_groups(acct, region, sg_ids)
         peer_sgs = {g["GroupId"] for g in (peer_eni or {}).get("Groups", [])}
         peer_ip = flow.dst if egress else flow.src
-        d = evaluate_sg(self.env, acct, region, groups, egress=egress, peer_ip=peer_ip, peer_sgs=peer_sgs, flow=flow)
+        d = evaluate_sg(self.env, acct, region, groups, egress=egress, peer_ip=peer_ip, peer_sgs=peer_sgs, flow=flow,
+                        own_vpc=eni.get("VpcId"), peer_vpc=(peer_eni or {}).get("VpcId"),
+                        crossed_pcx=frozenset(self._crossed_pcx))
         direction = "egress" if egress else "ingress"
-        hops.append(self._hop(acct, "security-group", ",".join(sg_ids), Status.PASS if d.allowed else Status.BLOCK,
-                              f"{direction} {'allowed' if d.allowed else 'DENIED'} "
+        status = Status.PASS if d.allowed else Status.UNKNOWN if d.uncertain else Status.BLOCK
+        if d.uncertain:
+            self._sg_uncertain = True
+        hops.append(self._hop(acct, "security-group", ",".join(sg_ids), status,
+                              f"{direction} {'allowed' if d.allowed else 'UNCERTAIN' if d.uncertain else 'DENIED'} "
                               f"{'to' if egress else 'from'} {peer_ip}",
                               ingress=None if egress else eni["NetworkInterfaceId"],
                               egress=eni["NetworkInterfaceId"] if egress else None, policy=d.detail,
@@ -583,6 +769,8 @@ class AwsWalker:
 
     # ---- entry points -----------------------------------------------------------------------------
     def walk(self, at: AwsAt, flow: Flow) -> StepResult:
+        """Entry point from the engine. Resets per-walk state, runs `_walk`, and downgrades a BLOCK that rests only on an
+        unverified security-group reference to INCOMPLETE."""
         v6 = ipv6_unknown(flow, "aws", at.resource_id or at.ip or "aws", "vpc")  # SG/NACL/route code reads IPv4 CIDRs only
         if v6:
             return v6
@@ -590,7 +778,13 @@ class AwsWalker:
         warnings: list[str] = []
         self._mark = len(self.env.evidence)
         self._lb_seen = set()
+        self._sg_uncertain = False
         result = self._walk(at, flow, hops, warnings)
+        if (self._sg_uncertain and result.outcome is Outcome.BLOCKED and hops and hops[-1].status is Status.UNKNOWN
+                and hops[-1].component == "security-group"):
+            # the last hop is a security group whose verdict rests on an unverified cross-VPC reference: not a block
+            result.outcome = Outcome.INCOMPLETE
+            result.reason = f"security group could not be judged: {hops[-1].policy}"
         result.warnings = warnings + result.warnings
         return result
 
@@ -604,6 +798,8 @@ class AwsWalker:
             if not self._sg_check(acct, region, eni, flow, egress=True, peer_eni=peer, hops=hops):
                 return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason=f"security group on {eni['NetworkInterfaceId']} blocks egress")
             return self._route_from_subnet(acct, region, eni["VpcId"], eni["SubnetId"], flow, hops, warnings)
+        # appliance_egress: the engine comes back here after a VM-Series forwarded the flow out of an interface; the ENI
+        # is found by that interface's IP. The firewall's ENI must have source/dest check off, else AWS drops the flow.
         if at.kind == "appliance_egress":
             hit = self.env.find_eni(at.ip, only=[(acct, region)] if acct and region else None)
             if not hit:
@@ -635,6 +831,7 @@ class AwsWalker:
     # ---- VPC routing -------------------------------------------------------------------------------
     def _route_from_subnet(self, acct: str, region: str, vpc_id: str, subnet_id: str, flow: Flow, hops: list[Hop],
                            warnings: list[str], note: str | None = None, steps: int = 0) -> StepResult:
+        # `steps` counts NAT / GWLB re-entries; the TGW paths have their own loop guards (_tgw_entries, depth).
         if steps > MAX_AWS_STEPS:
             return StepResult(hops, flow, outcome=Outcome.INCOMPLETE, reason="AWS routing loop suspected")
         self._at(region, vpc_id)
@@ -653,6 +850,8 @@ class AwsWalker:
             hops.append(self._hop(acct, "route-table", rtb_id, Status.BLOCK, summary + " (blackhole)", details=details))
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason=f"{rtb_id} route {route['_matched']} is a blackhole")
         hops.append(self._hop(acct, "route-table", rtb_id, Status.INFO, summary, details=details))
+        # AvailabilityZoneId (not the zone name) is used for TGW attachment subnets: names are shuffled per account,
+        # ids are the same everywhere, which matters when the TGW is in another account.
         az_id = subnet.get("AvailabilityZoneId")
 
         if kind == "local":
@@ -662,8 +861,7 @@ class AwsWalker:
         if kind == "InternetGatewayId":
             if not self._cross(acct, region, flow, subnet_id, None, hops, warnings):
                 return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason="NACL blocks traffic to the internet gateway")
-            hops.append(self._hop(acct, "internet-gateway", target, Status.INFO, f"leaves AWS to the internet via {target}"))
-            return StepResult(hops, flow, outcome=Outcome.EXITED, reason=f"egresses to the internet via {target}")
+            return self._exit_igw(acct, region, vpc_id, target, flow, hops)
         if kind == "NatGatewayId":
             return self._via_nat(acct, region, vpc_id, subnet_id, target, flow, hops, warnings, steps)
         if kind == "VpcEndpointId":
@@ -679,9 +877,50 @@ class AwsWalker:
         hops.append(self._hop(acct, "route-table", rtb_id, Status.UNKNOWN, f"target type {kind} is not supported yet"))
         return StepResult(hops, flow, outcome=Outcome.INCOMPLETE, reason=f"unsupported route target {target}")
 
+    def _exit_igw(self, acct: str, region: str, vpc_id: str, igw: str, flow: Flow, hops: list[Hop]) -> StepResult:
+        """An internet gateway delivers only to a public destination, and only for a source with a public IPv4 / EIP."""
+        def stop(status: Status, text: str, outcome: Outcome) -> StepResult:
+            hops.append(self._hop(acct, "internet-gateway", igw, status, text))
+            return StepResult(hops, flow, outcome=outcome, reason=text)
+
+        if not self.inv.outside_known_networks(flow.dst):
+            return stop(Status.UNKNOWN, f"{igw} does not route {flow.dst}: it is not a public address outside the "
+                        "inventory's networks (a known internal network or a non-global address), so reaching it through "
+                        "an internet gateway is not possible; the real path is unknown", Outcome.INCOMPLETE)
+        public: str | None
+        if (vpc_id, flow.src) in self._nat_public:
+            public = self._nat_public[(vpc_id, flow.src)]
+            who = f"NAT gateway address {flow.src}"
+        else:
+            try:
+                hit = self.env.find_eni(flow.src, only=[(acct, region)], vpc_id=vpc_id)
+            except AmbiguousEni as exc:
+                return stop(Status.UNKNOWN, f"cannot tell which ENI owns source {flow.src} for {igw}: {exc}",
+                            Outcome.INCOMPLETE)
+            if not hit:
+                return stop(Status.UNKNOWN, f"no ENI in {vpc_id} owns source {flow.src}, so whether it has a public IPv4 "
+                            f"address for {igw} is unknown", Outcome.INCOMPLETE)
+            eni = hit[2]
+            public = None
+            for pa in eni.get("PrivateIpAddresses") or []:
+                if pa.get("PrivateIpAddress") == flow.src:
+                    public = (pa.get("Association") or {}).get("PublicIp")
+            if not public and flow.src == eni.get("PrivateIpAddress"):
+                public = (eni.get("Association") or {}).get("PublicIp")
+            if not public and flow.src == (eni.get("Association") or {}).get("PublicIp"):
+                public = flow.src
+            who = f"{eni['NetworkInterfaceId']} ({flow.src})"
+        if not public:
+            return stop(Status.BLOCK, f"{who} has no public IPv4 address or Elastic IP: AWS drops traffic from a "
+                        f"private-only address at the internet gateway {igw}", Outcome.BLOCKED)
+        hops.append(self._hop(acct, "internet-gateway", igw, Status.INFO,
+                              f"leaves AWS to the internet via {igw} (source {flow.src} has public IP {public})"))
+        return StepResult(hops, flow, outcome=Outcome.EXITED, reason=f"egresses to the internet via {igw}")
+
     def _deliver_local(self, acct: str, region: str, vpc_id: str, from_subnet: str | None, flow: Flow,
                        hops: list[Hop], warnings: list[str], *, preserved_via: dict[str, Any] | None = None) -> StepResult:
-        # Same account first, then other accounts in the region (shared VPC subnets via RAM).
+        # Same account first, then other accounts in the region (shared VPC subnets via RAM). The VPC id narrows the
+        # search because private ranges overlap across VPCs; several matches still raise AmbiguousEni.
         hit = self.env.find_eni(flow.dst, only=self._same_region(acct, region), vpc_id=vpc_id)
         if not hit:
             hops.append(self._hop(acct, "vpc", vpc_id, Status.UNKNOWN, f"no ENI in {vpc_id} owns {flow.dst}"))
@@ -722,6 +961,7 @@ class AwsWalker:
         if not atts:
             hops.append(self._hop(acct, "tgw", tgw_id, Status.BLOCK, f"{vpc_id} has no available attachment to {tgw_id}"))
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason=f"{vpc_id} is not attached to {tgw_id}")
+        # Traffic enters the TGW through the attachment subnet in the source's AZ; its NACL is checked next.
         att = atts[0]
         tgw_subnet = self._subnet_in_az(acct, region, att.get("SubnetIds", []), az_id)
         if tgw_subnet is None:
@@ -730,6 +970,7 @@ class AwsWalker:
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason="TGW attachment has no subnet in source AZ")
         if not self._cross(acct, region, flow, subnet_id, tgw_subnet, hops, warnings, leaving_vpc=True):
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason="NACL blocks traffic toward the TGW attachment")
+        # The TGW route tables are read from the TGW owner's account, which is often not the VPC's account.
         owner = self.env.tgw_owner(acct, region, tgw_id)
         if not self.inv.account(owner):
             hops.append(self._hop(acct, "tgw", tgw_id, Status.UNKNOWN, f"TGW owner account {owner} is not in the inventory"))
@@ -759,6 +1000,7 @@ class AwsWalker:
             hops.append(self._hop(owner, "tgw", tgw_id, Status.BLOCK,
                                   f"attachment {attachment_id} is not associated with a TGW route table"))
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason=f"{attachment_id} has no TGW route table association")
+        # The route table is the one the INGRESS attachment is associated with (its routes include propagated ones).
         route = self.env.search_tgw_routes(owner, region, rtb, flow.dst)
         details = [f"tgw {tgw_id}, ingress attachment {attachment_id} ({att.get('ResourceType')} {att.get('ResourceId')})"]
         if route is None:
@@ -783,6 +1025,8 @@ class AwsWalker:
         # different tables; symmetry.py compares the TGW and its attachments instead.
         hop.location["tgw"] = tgw_id
         hops.append(hop)
+        # Next attachment type: vpc (enter that VPC), peering (switch to the peer TGW), anything else (vpn, direct-connect
+        # gateway, connect) leaves AWS and is followed through an inventory link (_leave_via).
         rtype = nxt.get("ResourceType")
         nxt_id = nxt["TransitGatewayAttachmentId"]
         if rtype == "vpc":
@@ -832,8 +1076,11 @@ class AwsWalker:
         nat = self.env.call(acct, region, "describe_nat_gateways", NatGatewayIds=[nat_id])["NatGateways"][0]
         if not self._cross(acct, region, flow, subnet_id, nat["SubnetId"], hops, warnings):
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason="NACL blocks traffic to the NAT gateway")
+        # SNAT to the NAT gateway's private address. Its public IP is remembered so the internet gateway check later
+        # knows this source is allowed out, and the walk continues from the NAT gateway's own subnet.
         addr = (nat.get("NatGatewayAddresses") or [{}])[0]
         new_src = addr.get("PrivateIp") or flow.src
+        self._nat_public[(vpc_id, new_src)] = addr.get("PublicIp")
         status = Status.INFO if nat.get("State") == "available" else Status.BLOCK
         hops.append(self._hop(acct, "nat-gateway", nat_id, status,
                               f"SNAT {flow.src} -> {new_src}" + (f" (public {addr['PublicIp']})" if addr.get("PublicIp") else ""),
@@ -849,6 +1096,9 @@ class AwsWalker:
         if ep.get("VpcEndpointType") != "GatewayLoadBalancer":
             hops.append(self._hop(acct, "vpc-endpoint", vpce, Status.INFO, f"to AWS service {ep.get('ServiceName')}"))
             return StepResult(hops, flow, outcome=Outcome.EXITED, reason=f"goes to {ep.get('ServiceName')} via {vpce}")
+        # A GWLB endpoint sits in one subnet. The flow goes to the firewall fleet behind it; if an inventory device lists
+        # this endpoint the engine hands over to panos.step in inline mode, then the walk resumes at `resume` (this
+        # subnet) with the original flow, because the GWLB returns the packet unchanged (GENEVE encapsulated).
         ep_subnet = (ep.get("SubnetIds") or [None])[0]
         if not self._cross(acct, region, flow, subnet_id, ep_subnet, hops, warnings):
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason="NACL blocks traffic to the GWLB endpoint")
@@ -867,7 +1117,11 @@ class AwsWalker:
 
     def _to_appliance(self, acct: str, region: str, subnet_id: str, kind: str, target: str, flow: Flow,
                       hops: list[Hop], warnings: list[str]) -> StepResult:
+        """A route points at an ENI or instance (a routed firewall). Checks NACLs, source/dest check (enabled means AWS
+        drops forwarded traffic) and the ingress security group, then maps the instance to an inventory device; the
+        engine runs that device and later re-enters AWS at its egress interface (`appliance_egress`)."""
         if kind == "InstanceId":
+            # A route to an instance means its primary ENI (device index 0).
             enis = self.env.call(acct, region, "describe_network_interfaces",
                                  Filters=[{"Name": "attachment.instance-id", "Values": [target]},
                                           {"Name": "attachment.device-index", "Values": ["0"]}]).get("NetworkInterfaces", [])
@@ -1143,10 +1397,15 @@ class AwsWalker:
         sg_ids = ",".join(g["GroupId"] for g in groups)
         to_node = flow.with_changes(dst=node_eni.get("PrivateIpAddress") or flow.dst)
         d_ep = evaluate_sg(self.env, acct, region, groups, egress=False, peer_ip=ep_ip,
-                           peer_sgs={g["GroupId"] for g in endpoint_eni.get("Groups", [])}, flow=to_node)
+                           peer_sgs={g["GroupId"] for g in endpoint_eni.get("Groups", [])}, flow=to_node,
+                           own_vpc=node_eni.get("VpcId"), peer_vpc=endpoint_eni.get("VpcId"),
+                           crossed_pcx=frozenset(self._crossed_pcx))
         d_cl = evaluate_sg(self.env, acct, region, groups, egress=False, peer_ip=flow.src,
-                           peer_sgs={g["GroupId"] for g in (client or {}).get("Groups", [])}, flow=to_node)
-        both_allow, both_deny = d_ep.allowed and d_cl.allowed, not d_ep.allowed and not d_cl.allowed
+                           peer_sgs={g["GroupId"] for g in (client or {}).get("Groups", [])}, flow=to_node,
+                           own_vpc=node_eni.get("VpcId"), peer_vpc=(client or {}).get("VpcId"),
+                           crossed_pcx=frozenset(self._crossed_pcx))
+        both_allow = d_ep.allowed and d_cl.allowed
+        both_deny = not (d_ep.allowed or d_cl.allowed or d_ep.uncertain or d_cl.uncertain)
         status = Status.PASS if both_allow else Status.BLOCK if (both_deny and same_vpc) else Status.UNKNOWN
         what = ("allowed" if both_allow else "DENIED" if both_deny else "judged differently")
         hop = self._hop(acct, "security-group", sg_ids, status,
@@ -1179,18 +1438,22 @@ class AwsWalker:
         groups = self.env.security_groups(acct, region, sg_ids)
         node_sgs = {g["GroupId"] for g in node_eni.get("Groups", [])}
         client_sgs = {g["GroupId"] for g in (client_eni or {}).get("Groups", [])}
-        d = evaluate_sg(self.env, acct, region, groups, egress=False, peer_ip=flow.src, peer_sgs=client_sgs, flow=flow)
+        own = eni.get("VpcId")
+        d = evaluate_sg(self.env, acct, region, groups, egress=False, peer_ip=flow.src, peer_sgs=client_sgs, flow=flow,
+                        own_vpc=own, peer_vpc=(client_eni or {}).get("VpcId"), crossed_pcx=frozenset(self._crossed_pcx))
         note = None
         if not d.allowed:
-            d2 = evaluate_sg(self.env, acct, region, groups, egress=False, peer_ip=flow.src, peer_sgs=client_sgs | node_sgs,
-                             flow=flow)
+            d2 = evaluate_sg(self.env, acct, region, groups, egress=False, peer_ip=flow.src, peer_sgs=node_sgs,
+                             flow=flow, own_vpc=own, peer_vpc=node_eni.get("VpcId"),
+                             crossed_pcx=frozenset(self._crossed_pcx))
             if d2.allowed:
                 d, note = d2, ("allowed by a rule that references the NLB's security group: live, the NLB's group is "
                                "honoured although the target sees the client address")
-        status = Status.PASS if d.allowed else Status.BLOCK
+        status = Status.PASS if d.allowed else Status.UNKNOWN if d.uncertain else Status.BLOCK
         if not d.allowed:
             d3 = evaluate_sg(self.env, acct, region, groups, egress=False, peer_ip=node_eni.get("PrivateIpAddress") or flow.src,
-                             peer_sgs=node_sgs, flow=flow)
+                             peer_sgs=node_sgs, flow=flow, own_vpc=own, peer_vpc=node_eni.get("VpcId"),
+                             crossed_pcx=frozenset(self._crossed_pcx))
             if d3.allowed:
                 status, note = Status.UNKNOWN, (f"only the NLB node address {node_eni.get('PrivateIpAddress')} would be "
                                                 f"allowed ({d3.detail}); not known whether AWS judges that or the client address")
@@ -1271,6 +1534,8 @@ class AwsWalker:
         if not tport:
             return unknown(f"neither the target {tid} nor {tg_name} gives a port")
 
+        # NAT order at an NLB: destination NAT to the target and port always; source NAT to the node address unless the
+        # target group preserves the client IP. PrivateLink never preserves it, whatever the attribute says (D21).
         keep = preserve == "true" and not privatelink
         new_flow = flow.with_changes(src=flow.src if keep else node_ip, dst=str(tip), dst_port=int(tport),
                                      src_port=flow.src_port if keep else None)
@@ -1311,6 +1576,9 @@ class AwsWalker:
 
     def _via_peering(self, acct: str, region: str, subnet_id: str, pcx_id: str, flow: Flow, hops: list[Hop],
                      warnings: list[str]) -> StepResult:
+        """Cross an active VPC peering and deliver in the peer VPC. Peering is not transitive and the peer's own route
+        table is not consulted for the delivery (the destination must be in the peer VPC); the crossing is remembered so
+        security-group references across it are honoured (see evaluate_sg)."""
         pcx = self.env.call(acct, region, "describe_vpc_peering_connections",
                             VpcPeeringConnectionIds=[pcx_id])["VpcPeeringConnections"][0]
         status = (pcx.get("Status") or {}).get("Code")
@@ -1323,6 +1591,7 @@ class AwsWalker:
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason=f"{pcx_id} is {status}")
         if not self._cross(acct, region, flow, subnet_id, None, hops, warnings):
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason="NACL blocks traffic to the peering connection")
+        self._crossed_pcx.add(pcx_id)
         if not self.inv.account(other.get("OwnerId", "")):
             return StepResult(hops, flow, outcome=Outcome.INCOMPLETE, reason=f"peer account {other.get('OwnerId')} not in inventory")
         return self._deliver_local(other["OwnerId"], other["Region"], other["VpcId"], None, flow, hops, warnings)
@@ -1334,6 +1603,9 @@ class AwsWalker:
         if not vpcs:
             return StepResult(hops, flow, outcome=Outcome.BLOCKED, reason=f"{vgw_id} is not attached to a VPC")
         self._at(region, vpcs[0])
+        # A gateway (edge) route table attached to the VGW does ingress routing: it can steer traffic arriving from
+        # on-prem to a firewall or GWLB endpoint before it reaches the VPC. Without one, or with a `local` route, the
+        # traffic is delivered inside the attached VPC.
         edge = self.env.call(acct, region, "describe_route_tables",
                              Filters=[{"Name": "association.gateway-id", "Values": [vgw_id]}]).get("RouteTables", [])
         if edge:
@@ -1350,12 +1622,21 @@ class AwsWalker:
         return self._deliver_local(acct, region, vpcs[0], None, flow, hops, warnings)
 
     def _leave_via(self, resource_id: str, acct: str, region: str, flow: Flow, hops: list[Hop], label: str) -> StepResult:
+        """The flow leaves AWS through a VGW or a TGW VPN / Direct Connect / Connect attachment. What is on the other
+        side only comes from the inventory's links (declared, plus learned ones when enabled, D18); no link means EXITED
+        for a public destination and INCOMPLETE for an internal one (D24). Norn reads no VPN tunnel state here."""
         hit = self.view.from_aws(resource_id)
         if isinstance(hit, Unusable):  # never guess which device is behind it
             hops.append(self._hop(acct, "exit", resource_id, Status.UNKNOWN, f"leaves AWS via {label}: {hit.reason}",
                                   details=[f"candidate: {lk.name} [{lk.origin}]" for lk in hit.candidates[:10]]))
             return StepResult(hops, flow, outcome=Outcome.INCOMPLETE, reason=f"leaves AWS via {label}: {hit.reason}")
         if not hit:
+            if not self.inv.outside_known_networks(flow.dst):
+                why = (f"leaves AWS via {label}, but {flow.dst} is not a public address outside the inventory's networks "
+                       "(a known internal network or a non-global address) and no inventory link says what is behind "
+                       "this exit; add a link in the inventory to follow it")
+                hops.append(self._hop(acct, "exit", resource_id, Status.UNKNOWN, why))
+                return StepResult(hops, flow, outcome=Outcome.INCOMPLETE, reason=why)
             hops.append(self._hop(acct, "exit", resource_id, Status.INFO, f"leaves AWS via {label}"))
             return StepResult(hops, flow, outcome=Outcome.EXITED,
                               reason=f"leaves AWS via {label}; add a link in the inventory to follow it")

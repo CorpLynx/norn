@@ -59,6 +59,10 @@ def _service_ok(rule: dict[str, Any], proto: str | None, port: int | None, app: 
 
 # ==== firewall =========================================================================================
 class Firewall:
+    """One lab firewall evaluating the PAN-OS commands the driver sends (FIB lookup, security and NAT policy match, interface,
+    HA and system info) from the PANOS model in lab.py. It does the matching the real device would do, so a rule change in
+    lab.py changes the answer without touching the driver."""
+
     def __init__(self, name: str, serial: str | None = None):
         self.name, self.dev, self.serial = name, PANOS[name], serial or PANOS[name]["serials"][0]
 
@@ -90,7 +94,10 @@ class Firewall:
                 continue
             if q.get("to") and "any" not in r["to"] and q["to"] not in r["to"]:
                 continue
-            if not _in_any(q.get("source"), r["source"]) or not _in_any(q.get("destination"), r["destination"]):
+            dst_hit = _in_any(q.get("destination"), r["destination"])
+            if r.get("negate_destination"):  # PAN-OS "negate destination": everything except the listed addresses
+                dst_hit = not dst_hit
+            if not _in_any(q.get("source"), r["source"]) or not dst_hit:
                 continue
             apps = r.get("application", ["any"])
             if app and "any" not in apps and app not in apps:
@@ -139,6 +146,7 @@ class Firewall:
             return ok(f"<system><hostname>{ha}</hostname><ip-address>{PANORAMA['mgmt'].get(self.serial, self.dev['mgmt'])}"
                       f"</ip-address><model>{self.dev['model']}</model><serial>{self.serial}</serial>"
                       f"<sw-version>{self.dev['version']}</sw-version><app-version>8911-9134</app-version>"
+                      f"<advanced-routing>{'on' if self.dev.get('advanced_routing') else 'off'}</advanced-routing>"
                       f"<uptime>212 days, 4:17:09</uptime><operational-mode>normal</operational-mode></system>")
         if key.startswith("show/routing"):
             rows = "".join(f"<entry><virtual-router>default</virtual-router><destination>{p}</destination>"

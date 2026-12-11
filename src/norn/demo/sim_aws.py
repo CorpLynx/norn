@@ -12,12 +12,23 @@ import copy
 import ipaddress
 from typing import Any
 
-from norn.demo.lab import AWS, REGION
-from norn.errors import NornError
+from norn.demo.lab import ACCT_NET, ACCT_PROD, ACCT_SHARED, AWS, REGION
+from norn.errors import CredentialError, NornError
 
 
 class SimAwsError(NornError):
     pass
+
+
+# AWS Organizations (auto-discovery AD2): the three lab accounts, one active account whose NornReadOnly role does not
+# exist yet (AssumeRole fails with AccessDenied) and one suspended account. Names as the lab's inventory gives them.
+ACCT_DENIED, ACCT_SUSPENDED = "999900001111", "999900002222"
+ORG_ACCOUNTS = [(ACCT_NET, "network", "ACTIVE"), (ACCT_PROD, "app-prod", "ACTIVE"),
+                (ACCT_SHARED, "shared-services", "ACTIVE"), (ACCT_DENIED, "sandbox-new", "ACTIVE"),
+                (ACCT_SUSPENDED, "retired", "SUSPENDED")]
+# DescribeRegions: only us-east-1 has VPCs (describe_vpcs answers empty elsewhere); ap-east-1 is not enabled.
+SIM_REGIONS = [("us-east-1", "opt-in-not-required"), ("us-west-2", "opt-in-not-required"),
+               ("eu-west-1", "opt-in-not-required"), ("af-south-1", "opted-in"), ("ap-east-1", "not-opted-in")]
 
 
 def _filters(params: dict[str, Any]) -> dict[str, list[str]]:
@@ -48,6 +59,7 @@ FILTER_PATHS = {
     "association.main": "Associations.Main",
     "association.gateway-id": "Associations.GatewayId",
     "vpc-id": "VpcId",
+    "service-name": "ServiceName",
     "subnet-id": "SubnetId",
     "transit-gateway-id": "TransitGatewayId",
     "resource-type": "ResourceType",
@@ -73,13 +85,35 @@ def _apply(items: list[dict[str, Any]], params: dict[str, Any], id_key: str | No
 
 
 class Backend:
+    """The `AwsEnv.backend_override` object: `call(account, region, op, params)` answers one botocore operation (by its
+    snake_case name) from the AWS model in lab.py. `AwsEnv` still applies the allowlist (`check_aws_operation`) before the call
+    reaches here and audits it after. Only `us-east-1` has data; other regions answer empty, and an unsimulated filter raises."""
+
     def __init__(self) -> None:
         self.m = AWS
 
     def _owned(self, kind: str, account: str) -> list[dict[str, Any]]:
         return [r for r in self.m[kind] if r.get("OwnerId") == account]
 
+    def _org(self, op: str) -> dict[str, Any]:
+        """Organizations as AWS answers it, e-mail addresses included (AwsEnv's keep-list cuts them)."""
+        if op == "describe_organization":
+            return {"Organization": {"Id": "o-labexample1", "Arn": f"arn:aws:organizations::{ACCT_NET}:organization/o-labexample1",
+                                     "FeatureSet": "ALL", "MasterAccountId": ACCT_NET,
+                                     "MasterAccountEmail": "root@acme.example"}}
+        return {"Accounts": [{"Id": i, "Arn": f"arn:aws:organizations::{ACCT_NET}:account/o-labexample1/{i}",
+                              "Email": f"{n}@acme.example", "Name": n, "Status": st, "State": st}
+                             for i, n, st in ORG_ACCOUNTS]}
+
     def call(self, account: str, region: str, op: str, params: dict[str, Any]) -> dict[str, Any]:
+        if op in ("describe_organization", "list_accounts"):
+            return self._org(op)
+        if account in (ACCT_DENIED, ACCT_SUSPENDED):  # what AwsEnv raises when sts:AssumeRole is refused
+            raise CredentialError(f"assume role arn:aws:iam::{account}:role/NornReadOnly failed: AccessDenied "
+                                  "(simulated: the role is not deployed here)")
+        if op == "describe_regions":
+            want = {v for f in params.get("Filters", []) if f["Name"] == "opt-in-status" for v in f["Values"]}
+            return {"Regions": [{"RegionName": r, "OptInStatus": st} for r, st in SIM_REGIONS if not want or st in want]}
         if region != REGION:
             return _EMPTY.get(op, {})
         m = self.m
@@ -132,12 +166,39 @@ class Backend:
         if op == "describe_customer_gateways":
             return {"CustomerGateways": _apply(self._owned("customer_gateways", account), params, "CustomerGatewayId",
                                                "CustomerGatewayIds")}
+        if op in ("describe_virtual_interfaces", "describe_direct_connect_gateways",
+                  "describe_direct_connect_gateway_attachments"):
+            return self._direct_connect(account, op, params)
         if op in _EMPTY:
             ids = next((v for k, v in params.items() if k.endswith("Ids")), None)
             if ids:
                 raise SimAwsError(f"InvalidID.NotFound: {', '.join(ids)}")
             return _EMPTY[op]
         raise SimAwsError(f"{op} is not simulated in the demo lab")
+
+    def _direct_connect(self, account: str, op: str, params: dict[str, Any]) -> dict[str, Any]:
+        """Direct Connect, as the API answers it (BGP keys included): an account sees its own interfaces and gateways;
+        gateway attachments are listed for a gateway or an interface the account owns."""
+        m = self.m
+        if op == "describe_virtual_interfaces":
+            rows = [v for v in m["dx_virtual_interfaces"] if v["ownerAccount"] == account
+                    and (not params.get("virtualInterfaceId") or v["virtualInterfaceId"] == params["virtualInterfaceId"])]
+            return {"virtualInterfaces": copy.deepcopy(rows)}
+        if op == "describe_direct_connect_gateways":
+            rows = [g for g in m["dx_gateways"] if g["ownerAccount"] == account
+                    and (not params.get("directConnectGatewayId")
+                         or g["directConnectGatewayId"] == params["directConnectGatewayId"])]
+            return {"directConnectGateways": copy.deepcopy(rows)}
+        if not params.get("directConnectGatewayId") and not params.get("virtualInterfaceId"):  # as AWS answers it
+            raise SimAwsError("DirectConnectClientException: Either a Direct Connect Gateway ID or Virtual Interface ID "
+                              "must be set")
+        rows = [a for a in m["dx_gateway_attachments"] if a["virtualInterfaceOwnerAccount"] == account
+                or any(g["ownerAccount"] == account and g["directConnectGatewayId"] == a["directConnectGatewayId"]
+                       for g in m["dx_gateways"])]
+        rows = [a for a in rows if (not params.get("directConnectGatewayId")
+                                    or a["directConnectGatewayId"] == params["directConnectGatewayId"])
+                and (not params.get("virtualInterfaceId") or a["virtualInterfaceId"] == params["virtualInterfaceId"])]
+        return {"directConnectGatewayAttachments": copy.deepcopy(rows)}
 
     def _endpoint_services(self, params: dict[str, Any]) -> dict[str, Any]:
         details = self.m["endpoint_services"]
@@ -224,6 +285,8 @@ _EMPTY = {
     "describe_load_balancers": {"LoadBalancers": []}, "describe_listeners": {"Listeners": []},
     "describe_target_groups": {"TargetGroups": []},
     "describe_vpn_connections": {"VpnConnections": []}, "describe_customer_gateways": {"CustomerGateways": []},
+    "describe_virtual_interfaces": {"virtualInterfaces": []}, "describe_direct_connect_gateways": {"directConnectGateways": []},
+    "describe_direct_connect_gateway_attachments": {"directConnectGatewayAttachments": []},
 }
 
 

@@ -31,7 +31,11 @@
         "elasticloadbalancing:DescribeTargetGroupAttributes",
         "elasticloadbalancing:DescribeLoadBalancerAttributes",
         "ec2:DescribeVpnConnections",
-        "ec2:DescribeCustomerGateways"
+        "ec2:DescribeCustomerGateways",
+        "ec2:DescribeRegions",
+        "directconnect:DescribeVirtualInterfaces",
+        "directconnect:DescribeDirectConnectGateways",
+        "directconnect:DescribeDirectConnectGatewayAttachments"
       ],
       "Resource": "*"
     }

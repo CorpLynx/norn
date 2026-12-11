@@ -1,0 +1,27 @@
+# Replaces the base central.yaml: auth.mode local, listen 0.0.0.0 (C3's one exception), trusted_proxies for the ALB.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: norn-central-config
+data:
+  central.yaml: |
+    public_url: https://norn.example.internal
+    listen: 0.0.0.0
+    port: 8765
+    trusted_proxies: [10.60.0.0/16]   # the ALB's subnets (Terraform vpc_cidr default); change if yours differs
+    data_dir: /var/lib/norn-central
+    inventory: /etc/norn/inventory.yaml
+    auth:
+      mode: local
+      users_file: /etc/norn-central/users/users.yaml
+      session_hours: 12
+      idle_minutes: 60
+    console_operators: false
+    limits: {traces_per_user: 2, traces_total: 6, jobs_per_user: 3, jobs_running: 4, queue_max: 50}
+    device_slots: {ssh: 2, panos: 4}
+    retention_days: 30
+    routes_keep: 30
+    schedules:
+      - {name: routes, kind: routes.collect, at: "02:00"}
+      - {name: aws-map, kind: aws.map, every: 6h}
+      - {name: topology, kind: topology.crawl, every: 1d, enabled: false}

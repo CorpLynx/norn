@@ -61,7 +61,7 @@ def return_flow(fwd: TraceResult) -> tuple[Flow, list[str]]:
         notes.append(f"source NAT in the forward direction ({orig.src} became {seen.src}): the return flow is "
                      f"addressed to {orig.src}; the un-NAT on the translating device is not evaluated")
     flow = Flow(src=seen.dst, dst=orig.src, protocol=orig.protocol, src_port=src_port, dst_port=dst_port,
-                application=orig.application)  # no user: the user belongs to the forward source
+                application=orig.application, reply=True)  # no user: the user belongs to the forward source
     return flow, notes
 
 
@@ -197,7 +197,7 @@ def compare(fwd: TraceResult, rflow: Flow, rres: TraceResult, notes: list[str]) 
     f_el, r_el = _collect(fwd.hops), _collect(rres.hops)
     found: list[tuple[bool, str]] = []  # (stateful, text): stateful differences are listed first
     unclear: list[str] = []
-    complete = outcome in (Outcome.REACHABLE, Outcome.EXITED)  # a return trace that stopped early did not reach the rest
+    complete = outcome == Outcome.REACHABLE  # a return trace that stopped early did not reach the rest
     for key in sorted(set(f_el) - set(r_el) if complete else ()):
         found.append((_stateful(key), f"{_label(key)} is on the forward path only"
                      + (" (stateful: its session table has seen one direction only)" if _stateful(key) else "")))
@@ -215,9 +215,10 @@ def compare(fwd: TraceResult, rflow: Flow, rres: TraceResult, notes: list[str]) 
 
     diffs = [text for _, text in sorted(found, key=lambda t: not t[0])]
     if rres.outcome == Outcome.EXITED:
-        details.append(f"the return path leaves the known network ({rres.reason}); delivery to the source is not verified")
+        details.append(f"the return path leaves the known network ({rres.reason}); delivery back to the source "
+                       "is not verified")
 
-    if outcome in (Outcome.INCOMPLETE, Outcome.BLOCKED) or unknown_hops or unclear:
+    if outcome in (Outcome.INCOMPLETE, Outcome.BLOCKED, Outcome.EXITED) or unknown_hops or unclear:
         # one direction is blocked or unverified: there is no complete pair of paths to compare
         status = SymmetryStatus.UNKNOWN
         if outcome == Outcome.INCOMPLETE:

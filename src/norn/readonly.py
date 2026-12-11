@@ -48,6 +48,8 @@ _CISCO_MAX = 400
 
 
 def check_cisco_command(command: str) -> str:
+    """Return `command` if it matches an allowlist pattern exactly, else raise ReadOnlyViolation. Called by the Cisco
+    client for every command and by the web console; there is no other way to reach the device."""
     ok = (isinstance(command, str) and len(command) <= _CISCO_MAX and command.isascii()
           and any(p.fullmatch(command) for p in _CISCO_ALLOWED))
     if ok:
@@ -69,6 +71,13 @@ _CISCO_DISCOVERY = tuple(re.compile(p) for p in (
     r"show ip interface brief",         # B3
     r"show interfaces Tunnel[0-9]{1,10}",  # B6
     r"show crypto session",             # B7: peers and status, not keys
+    # Auto-discovery (docs/autodiscovery-spec.md 13.1, D29, approved 2026-12-09). Neighbours are leads only; the
+    # crawler logs in to one only inside discovery.scope.login_prefixes.
+    r"show cdp neighbors detail",       # G1
+    r"show lldp neighbors detail",      # G2
+    r"show inventory",                  # G3: chassis serial when `show version` has none
+    r"show standby brief",              # G4: HSRP active router, the gateway of a shared subnet
+    r"show vrrp brief",                 # G5
 ))
 
 
@@ -103,6 +112,9 @@ _PANOS_XPATH = re.compile(
 
 
 def check_panos_request(params: dict[str, str], panorama: bool = False) -> dict[str, str]:
+    """Validate the query parameters of one PAN-OS XML API request (type, cmd, action, xpath, target, vsys) and return
+    them, or raise ReadOnlyViolation. `panorama=True` means the request goes to Panorama itself, where `<test>` is
+    refused unless it carries `target=<serial>`."""
     req_type = params.get("type")
     if req_type == "op":
         cmd = params.get("cmd", "").lstrip()
@@ -200,12 +212,18 @@ _AWS_ALLOWED = frozenset(
         # Topology crawler A1/A2. DescribeVpnConnections returns pre-shared keys: AwsEnv.call passes every answer
         # through discovery.observe.aws.keep_fields before the cache, evidence or audit sees it.
         "DescribeVpnConnections", "DescribeCustomerGateways",
+        "DescribeRegions",  # G6: auto-discovery, the regions of each account (D29)
     )]
     # Elastic Load Balancing v2: botocore names this service "elbv2" (service_model.service_name); the IAM prefix
     # is "elasticloadbalancing". The guard uses the first, iam/norn-readonly-policy.json the second (D21).
     + [("elbv2", op) for op in (
         "DescribeLoadBalancers", "DescribeListeners", "DescribeTargetGroups", "DescribeTargetHealth",
         "DescribeTargetGroupAttributes", "DescribeLoadBalancerAttributes",
+    )]
+    # Direct Connect, auto-discovery G7-G9 (D29). DescribeVirtualInterfaces returns BGP keys (`authKey`,
+    # `bgpPeers[].authKey`, `customerRouterConfig`): AwsEnv.call cuts it to discovery.observe.aws.KEEP first.
+    + [("directconnect", op) for op in (
+        "DescribeVirtualInterfaces", "DescribeDirectConnectGateways", "DescribeDirectConnectGatewayAttachments",
     )]
 )
 # botocore service name -> IAM action prefix, for the services where they differ
@@ -222,6 +240,8 @@ def check_aws_operation(service: str, operation: str) -> None:
 
 
 def _aws_before_call(model: Any = None, **_: Any) -> None:
+    """botocore `before-call` hook: runs before the request is signed or sent, so a refused call never leaves the
+    process. The refusal is audited here too, because this hook is the last line of defence for AWS."""
     service = getattr(getattr(model, "service_model", None), "service_name", "")
     try:
         check_aws_operation(service, getattr(model, "name", ""))
@@ -230,11 +250,74 @@ def _aws_before_call(model: Any = None, **_: Any) -> None:
         raise
 
 
+def _events(session: Any) -> Any:
+    """The botocore event emitter of a boto3 or botocore session."""
+    return session.events if hasattr(session, "events") else session._session.get_component("event_emitter")
+
+
 def install_aws_guard(session: Any) -> Any:
     """Register a botocore hook that blocks any non read-only API operation.
 
-    Works for boto3.Session and botocore.session.Session objects.
+    Works for boto3.Session and botocore.session.Session objects. Every per-account session gets this one.
     """
-    events = session.events if hasattr(session, "events") else session._session.get_component("event_emitter")
-    events.register("before-call.*.*", _aws_before_call, unique_id="norn-readonly-guard")
+    _events(session).register("before-call.*.*", _aws_before_call, unique_id="norn-readonly-guard")
+    return session
+
+
+# The base session only: the call botocore itself makes to turn a web identity token into the credentials Norn starts
+# from (EKS IRSA and any AWS_WEB_IDENTITY_TOKEN_FILE setup). Never allowed on a per-account session (D26).
+_AWS_BASE_IDENTITY = frozenset([("sts", "AssumeRoleWithWebIdentity")])
+
+
+def _aws_before_call_base(model: Any = None, **_: Any) -> None:
+    service = getattr(getattr(model, "service_model", None), "service_name", "")
+    if (service, getattr(model, "name", "")) not in _AWS_BASE_IDENTITY:
+        _aws_before_call(model=model)
+
+
+def _aws_base_identity_done(http_response: Any = None, **_: Any) -> None:
+    ok = 200 <= getattr(http_response, "status_code", 0) < 300
+    audit.log("aws", "base", "sts.AssumeRoleWithWebIdentity", "ok" if ok else "error")  # never the token or params
+
+
+def _aws_base_identity_failed(**_: Any) -> None:
+    audit.log("aws", "base", "sts.AssumeRoleWithWebIdentity", "error")
+
+
+def install_aws_base_guard(session: Any) -> Any:
+    """The guard for the base session, the credentials Norn starts from: the read-only allowlist, plus the
+    web-identity exchange botocore makes to resolve those credentials (D26), which is audited like any request."""
+    events = _events(session)
+    events.register("before-call.*.*", _aws_before_call_base, unique_id="norn-readonly-base-guard")
+    events.register("after-call.sts.AssumeRoleWithWebIdentity", _aws_base_identity_done,
+                    unique_id="norn-base-identity-audit")
+    events.register("after-call-error.sts.AssumeRoleWithWebIdentity", _aws_base_identity_failed,
+                    unique_id="norn-base-identity-audit-error")
+    return session
+
+
+# AWS Organizations, auto-discovery G10-G11 (docs/autodiscovery-spec.md 6.1, D29 decision C). Only the session made
+# from the NornOrgReader role may call these, and that session may call nothing else: install_aws_org_guard is its
+# only guard. They are never on _AWS_ALLOWED, so no NornReadOnly session can call them. ListAccounts returns each
+# account's email address: AwsEnv.call cuts it to discovery.observe.aws.KEEP first.
+_AWS_ORG_ALLOWED = frozenset([("organizations", "ListAccounts"), ("organizations", "DescribeOrganization")])
+
+
+def check_aws_org_operation(service: str, operation: str) -> None:
+    if (service, operation) not in _AWS_ORG_ALLOWED:
+        raise ReadOnlyViolation(f"refusing AWS API call {service}:{operation} on the Organizations session")
+
+
+def _aws_before_call_org(model: Any = None, **_: Any) -> None:
+    service = getattr(getattr(model, "service_model", None), "service_name", "")
+    try:
+        check_aws_org_operation(service, getattr(model, "name", ""))
+    except ReadOnlyViolation as exc:
+        audit.refused(exc, "aws", "organizations", f"{service}:{getattr(model, 'name', '')}")
+        raise
+
+
+def install_aws_org_guard(session: Any) -> Any:
+    """The guard for the NornOrgReader session: Organizations ListAccounts and DescribeOrganization, nothing else."""
+    _events(session).register("before-call.*.*", _aws_before_call_org, unique_id="norn-org-guard")
     return session

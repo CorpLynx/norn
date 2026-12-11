@@ -21,6 +21,10 @@ from norn.output import clean, emit, exit_code
 
 
 class Ctx:
+    """Per-invocation state shared by every command through `pass_ctx`: the global options, the two consoles (stdout for
+    results, stderr for status and warnings, so `-o json` output stays clean to pipe) and the lazily loaded inventory.
+    With --demo the inventory is the built-in simulated lab, which also installs the simulated transports."""
+
     def __init__(self, inventory_path: str | None, output: str, query: str | None, no_color: bool, debug: bool,
                  demo: bool = False):
         self.inventory_path = inventory_path
@@ -31,22 +35,25 @@ class Ctx:
         self.console = Console(no_color=no_color, highlight=False)
         self.err = Console(stderr=True, no_color=no_color, highlight=False)
         self._inv: Inventory | None = None
+        self.declared_only = False  # --declared-only: ignore the estate (set by a command before it reads `inv`)
 
     @property
     def inv(self) -> Inventory:
+        """Loaded on first use, so commands that need no inventory (`viz render`) work without one."""
         if self._inv is None:
             if self.demo:
                 from norn.demo import install
 
                 self._inv = install()
             else:
-                self._inv = load_inventory(self.inventory_path)
+                self._inv = load_inventory(self.inventory_path, declared_only=self.declared_only)
         return self._inv
 
     def emit(self, data: Any, verbose: bool = False) -> None:
         emit(self.console, data, self.output, self.query, verbose=verbose)
 
     def status(self, message: str) -> Any:
+        """A spinner on stderr, only for table output on a terminal; otherwise a no-op that keeps pipes clean."""
         if self.output == "table" and self.err.is_terminal:
             return self.err.status(message)
         return _Null()
@@ -103,6 +110,7 @@ def flow_options(require_port: bool = False) -> Callable[[Callable[..., Any]], C
     return deco
 
 
+# Commands that take a flow add these options with @flow_options(), then build the Flow with make_flow().
 def make_flow(source: str, destination: str, port: int | None, protocol: str, source_port: int | None,
               application: str | None, user: str | None) -> Flow:
     if protocol in ("tcp", "udp", "6", "17") and port is None:
@@ -167,16 +175,22 @@ def trace() -> None:
               help="Also write a path map: .html (interactive) or .svg (static).")
 @click.option("--open", "open_map", is_flag=True, help="Open the path map in a browser (writes a temp file if no --map).")
 @click.option("--with-evidence", is_flag=True, help="Keep raw device output (hop evidence) in the map. Do not share it.")
-@click.option("--no-learned", is_flag=True,
-              help="Use only the links declared in the inventory; ignore links learned by `norn topology crawl`.")
+@click.option("--declared-only", is_flag=True,
+              help="Use only what the inventory file declares: ignore links learned by `norn topology crawl` and "
+                   "everything in the estate (`norn discover run`).")
+@click.option("--no-learned", is_flag=True, hidden=True, help="Alias of --declared-only.")
 @pass_ctx
 def trace_run(ctx: Ctx, source: str, destination: str, port: int | None, protocol: str, source_port: int | None,
               application: str | None, user: str | None, start_at: str | None, max_hops: int,
               timeout: float | None, no_return_check: bool, with_return: bool, verbose: bool, map_file: str | None, open_map: bool,
-              with_evidence: bool, no_learned: bool) -> None:
+              with_evidence: bool, declared_only: bool, no_learned: bool) -> None:
     """Trace SOURCE -> DESTINATION across every device and cloud component on the path."""
     from norn.engine import Tracer
 
+    no_learned = declared_only or no_learned
+    ctx.declared_only = no_learned
+
+    # Exit codes (D8): 0 REACHABLE/EXITED, 3 BLOCKED, 4 INCOMPLETE, 1 error, 2 usage; output.exit_code decides.
     flow = make_flow(source, destination, port, protocol, source_port, application, user)
     inv = ctx.inv  # load (and validate) before the spinner starts
     with ctx.status(f"tracing {flow.describe()}") as status:
@@ -295,6 +309,189 @@ def viz_render(ctx: Ctx, inputs: tuple[str, ...], out_file: str, open_map: bool,
               "Outcomes": ", ".join(t.get("Outcome", "?") for t in traces)})
     if open_map:
         open_in_browser(path)
+
+
+# ===== routes ======================================================================================
+@cli.group()
+def routes() -> None:
+    """Every routing table at once: collect them, look an address up in all of them, or draw one offline page.
+
+    A route walk reads saved tables only (no ACLs, policy, NAT, security groups or NACLs). To ask whether a
+    flow is allowed, use `norn trace run`.
+
+    \b
+    norn routes collect --out-dir captures                   # every table, read-only: one file per device or region
+    norn routes build captures --out-file routes.html --open
+    norn routes lookup 10.20.1.50 captures                   # the best route in every table
+    norn routes lookup 10.20.0.0/16 captures                 # routes equal to, inside or covering a range
+    norn routes lookup 10.20.1.50 captures --from core-rtr1  # walk the tables from one of them
+    norn --demo routes build --open                          # the demo lab, collected and drawn
+    """
+
+
+def _routes_log(ctx: Ctx) -> Callable[[str], None]:
+    if ctx.output == "table" and not ctx.query:
+        return lambda m: ctx.err.print(escape(clean(m)), highlight=False)
+    return lambda m: None
+
+
+@routes.command("collect")
+@click.option("--out-dir", default="captures", show_default=True, type=click.Path(file_okay=False),
+              help="Directory for the capture files (each 0600) and manifest.routes.json.")
+@click.option("--only", multiple=True, metavar="NAME",
+              help="Only this device or AWS account (inventory name, or account id). Repeatable.")
+@click.option("--platform", "platforms", multiple=True, type=click.Choice(["aws", "panos", "iosxe"]),
+              help="Only this platform. Repeatable.")
+@pass_ctx
+def routes_collect(ctx: Ctx, out_dir: str, only: tuple[str, ...], platforms: tuple[str, ...]) -> None:
+    """Read every routing table into capture files (read-only, audited like every Norn request).
+
+    \b
+    IOS-XE: show ip route, and show ip route vrf NAME for each VRF in show vrf.
+    PAN-OS: the route table of the device's routing engine (through Panorama or directly).
+    AWS, per account and region: VPC and Transit Gateway route tables and what they point at.
+    """
+    from pathlib import Path
+
+    from norn.routes.collect import collect
+
+    results = collect(None, Path(out_dir), demo=ctx.demo, only=list(only) or None,
+                      platforms=list(platforms) or None, log=_routes_log(ctx), inv=ctx.inv)
+    if not results:
+        raise NornError("nothing to collect: the inventory lists no devices or AWS accounts for the platforms asked")
+    ctx.emit([{"Target": r.target, "Platform": r.platform, "File": r.file or "-",
+               "Status": f"FAILED: {r.error}" if r.error else "ok", "Notes": "; ".join(r.notes)} for r in results])
+    if all(r.error for r in results):
+        sys.exit(1)
+
+
+@routes.command("build")
+@click.argument("captures", nargs=-1, type=click.Path(exists=True))
+@click.option("--out-file", type=click.Path(dir_okay=False),
+              help="Page to write (.html, 0600). Default: a new private temp file.")
+@click.option("--title", default="", help="Title shown on the page. Default: the capture directory's name.")
+@click.option("--json", "json_file", type=click.Path(dir_okay=False),
+              help="Also write the normalized snapshot as JSON (0600).")
+@click.option("--open", "open_page", is_flag=True, help="Open the page in a browser.")
+@pass_ctx
+def routes_build(ctx: Ctx, captures: tuple[str, ...], out_file: str | None, title: str, json_file: str | None,
+                 open_page: bool) -> None:
+    """One offline HTML page from capture files: search, every table, the graph and route walks.
+
+    It needs no credentials and no network. The page holds every route and internal address: share it with care.
+    With --demo and no capture files, the demo lab is collected first.
+    """
+    import json
+    import tempfile
+    from pathlib import Path
+
+    from norn.routes import write_private
+    from norn.routes.build import build_snapshot
+    from norn.routes.render import write
+
+    if not captures:
+        if not ctx.demo:
+            raise click.UsageError("give capture files or directories (from `norn routes collect`), or use --demo")
+        from norn.routes.collect import collect
+
+        tmp = tempfile.mkdtemp(prefix="norn-routes-demo-")  # 0700
+        collect(None, Path(tmp), demo=True, log=_routes_log(ctx), inv=ctx.inv)
+        captures, title = (tmp,), title or "Norn demo lab"
+    snap = build_snapshot([Path(c) for c in captures], title)
+    if not snap.tables:
+        raise NornError("no routing tables found in " + ", ".join(captures)
+                        + "".join(f"; {w}" for w in snap.warnings[:5]))
+    if out_file is None:
+        fd, out_file = tempfile.mkstemp(prefix="norn-routes-", suffix=".html")  # 0600
+        os.close(fd)
+    elif Path(out_file).suffix.lower() not in (".html", ".htm"):
+        raise click.UsageError(f"{out_file}: the page must end in .html")
+    path = write(snap, Path(out_file)).resolve()
+    if json_file:
+        write_private(Path(json_file), json.dumps(snap.to_dict(), indent=1))
+    ctx.emit({"OutFile": str(path), "Devices": len(snap.devices), "Tables": len(snap.tables),
+              "Routes": sum(len(t.routes) for t in snap.tables), "Hosts": len(snap.hosts),
+              "Warnings": len(snap.warnings)})
+    if ctx.output == "table" and not ctx.query:
+        for w in snap.warnings[:20]:
+            ctx.err.print(f"[yellow]warning:[/] {escape(clean(w))}")
+        if len(snap.warnings) > 20:
+            ctx.err.print(f"... {len(snap.warnings) - 20} more, listed in the page")
+    if open_page:
+        open_in_browser(str(path))
+
+
+@routes.command("lookup")
+@click.argument("query")
+@click.argument("captures", nargs=-1, required=True, type=click.Path(exists=True))
+@click.option("--from", "start", metavar="TABLE|HOST",
+              help="Walk the tables from here: a table (id, or device/table name) or a host (address or name), "
+                   "which starts in its subnet's route table.")
+@pass_ctx
+def routes_lookup(ctx: Ctx, query: str, captures: tuple[str, ...], start: str | None) -> None:
+    """An address: what owns it and every table's best route. A CIDR: routes equal to, inside or covering it.
+
+    With --from, walk the tables hop by hop. A walk reads routing tables only; it is not a trace and says
+    nothing about whether the flow is allowed.
+    """
+    from pathlib import Path
+
+    from norn.routes import report
+    from norn.routes.build import build_snapshot, find_start
+    from norn.routes.model import address, network
+
+    ip = address(query)
+    if ip is None and ("/" not in query or network(query) is None):
+        raise click.BadParameter(f"{query!r} is not an IP address or a CIDR", param_hint="QUERY")
+    if start and ip is None:
+        raise click.UsageError("--from walks to an address, not a range")
+    snap = build_snapshot([Path(c) for c in captures])
+    if ip is None:
+        data = report.prefixes(snap, query)
+    elif start:
+        try:
+            table, start_ips = find_start(snap, start)
+        except ValueError as exc:
+            raise click.BadParameter(str(exc), param_hint="--from") from None
+        data = report.walk(snap, str(ip), table, start_ips)
+    else:
+        data = report.lookup(snap, str(ip))
+    if ctx.output == "json" or ctx.query:
+        ctx.emit(data)
+        return
+    for line in report.header_lines(data, text=ctx.output == "text"):
+        ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
+    if data["Rows"]:
+        ctx.emit(data["Rows"])
+    for line in report.footer_lines(data, text=ctx.output == "text"):
+        ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+
+@routes.command("diff")
+@click.argument("before", type=click.Path(exists=True))
+@click.argument("after", type=click.Path(exists=True))
+@pass_ctx
+def routes_diff(ctx: Ctx, before: str, after: str) -> None:
+    """What changed in the routing between two captures (each a directory from routes collect, or one file).
+
+    Compares only what both sides collected: an account, region or device only one side has is reported once
+    as not collected, and a table the collector could not read is never reported as removed.
+    """
+    from pathlib import Path
+
+    from norn.routes import diff as routes_diff_mod
+    from norn.routes.build import build_snapshot
+
+    data = routes_diff_mod.diff(build_snapshot([Path(before)]), build_snapshot([Path(after)]), before, after)
+    if ctx.output == "json" or ctx.query:
+        ctx.emit(data)
+        return
+    for line in routes_diff_mod.header_lines(data, text=ctx.output == "text"):
+        ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
+    if data["Rows"]:
+        ctx.emit(data["Rows"])
+    for line in routes_diff_mod.footer_lines(data, text=ctx.output == "text"):
+        ctx.console.print(line, markup=False, highlight=False, soft_wrap=True)
 
 
 # ===== inventory ===================================================================================
@@ -539,6 +736,183 @@ def topology_clear(ctx: Ctx) -> None:
     ctx.emit({"Store": str(store.path), "Deleted": store.clear()})
 
 
+# ===== discover (auto-discovery, D29) ===============================================================
+@cli.group()
+def discover() -> None:
+    """Learn the estate (devices, networks, accounts, links) from the systems the inventory seeds (read-only).
+
+    Needs a `discovery:` section in the inventory (docs/autodiscovery-spec.md section 10). What is learned is saved in
+    the estate file; traces use it unless --declared-only. The inventory file itself is never written."""
+
+
+_ENTITY_KINDS = {"devices": "device", "networks": "network", "accounts": "account", "links": "link",
+                 "candidates": "candidate", "leads": "lead", "hostkeys": "hostkey"}
+
+
+def _cell_text(v: Any) -> Any:
+    if isinstance(v, (int, str)):
+        return v
+    if isinstance(v, dict):
+        return ", ".join(f"{a}: {b}" for a, b in v.items()) or "-"
+    return ", ".join(map(str, v)) or "-"
+
+
+def _age(now: float, then: float) -> int | None:
+    return int(now - then) if then else None
+
+
+@discover.command("run")
+@click.option("--dry-run", is_flag=True, help="Print every request discovery would send; send nothing, write nothing.")
+@click.option("--only", type=click.Choice(["aws", "panos", "cisco", "prisma", "links", "networks"]), multiple=True,
+              help="Only these parts (repeatable). aws = accounts + appliances, panos = Panorama + firewalls.")
+@pass_ctx
+def discover_run(ctx: Ctx, dry_run: bool, only: tuple[str, ...]) -> None:
+    """Ask the seeded systems what exists, resolve it against the saved estate, report the drift and save.
+
+    Exit 0 when every subject answered, 4 when one did not (what it knew before is kept), 1 on error."""
+    from norn.discovery.run import run_discovery
+
+    ctx.declared_only = True  # discovery compares against what is declared, never against its own earlier result
+    inv = ctx.inv
+    with ctx.status("discovering"):
+        summary = run_discovery(inv, only=list(only) or None, dry_run=dry_run)
+    if dry_run:
+        ctx.emit(summary.plan)
+        return
+    if ctx.output == "table":
+        ctx.emit([{"Item": k, "Value": _cell_text(v)} for k, v in summary.to_dict().items()])
+    else:
+        ctx.emit({**summary.to_dict(), "ReviewItems": summary.review})
+    for subject, why in sorted(summary.unanswered.items()):
+        ctx.err.print(f"[yellow]not answered:[/] {escape(subject)}: {escape(why)}")
+    for item in summary.review:
+        ctx.err.print(f"[yellow]needs review:[/] {escape(str(item.get('kind')))} {escape(str(item.get('key')))}: "
+                      f"{escape(str(item.get('why')))}")
+    sys.exit(summary.exit_code)
+
+
+@discover.command("show")
+@click.option("--entity", type=click.Choice(list(_ENTITY_KINDS)), default=None, help="Only this kind of entity.")
+@pass_ctx
+def discover_show(ctx: Ctx, entity: str | None) -> None:
+    """The saved estate: every entity with its state, age and the subjects that reported it."""
+    import time as _time
+
+    from norn.discovery.estate_store import estate_path, load_estate
+
+    estate = load_estate()
+    if estate is None:
+        ctx.err.print(f"no estate saved yet ({estate_path()}); run `norn discover run`")
+        ctx.emit([])
+        return
+    now = _time.time()
+    want = _ENTITY_KINDS.get(entity or "")
+    rows = []
+    for (kind, key), e in sorted(estate.entities.items()):
+        if want and kind != want:
+            continue
+        rows.append({"Kind": kind, "Key": key, "State": e.state, "AgeSeconds": _age(now, e.last_confirmed),
+                     "MissingRuns": e.missing_runs, "Sources": sorted(e.support), "Data": _plain(e.fact.data)})
+    ctx.emit(rows)
+
+
+def _plain(value: Any) -> Any:
+    from norn.discovery.estate import thaw
+
+    return thaw(value)
+
+
+@discover.command("diff")
+@click.option("--run", "back", type=click.IntRange(1, 50), default=1, show_default=True,
+              help="Which run: 1 is the last, 2 the one before it, and so on.")
+@pass_ctx
+def discover_diff(ctx: Ctx, back: int) -> None:
+    """What one run changed: added, changed, missing, gone and back entities, and what needs a person."""
+    from norn.discovery.estate_store import load_estate
+
+    estate = load_estate()
+    if estate is None or len(estate.drift) < back:
+        ctx.err.print("no such run in the estate; `norn discover run` first")
+        ctx.emit([])
+        return
+    rec = estate.drift[-back]
+    if ctx.output != "table":
+        ctx.emit(rec)
+        return
+    rows = []
+    for change in ("review", "added", "changed", "missing", "gone", "back"):
+        for it in rec[change]:
+            detail = it.get("why") or ", ".join(it.get("fields", [])) or it.get("state", "")
+            rows.append({"Change": change, "Kind": it.get("kind"), "Key": it.get("key"), "Detail": detail})
+    ctx.emit(rows)
+
+
+@discover.command("export")
+@pass_ctx
+def discover_export(ctx: Ctx) -> None:
+    """Print the effective inventory (declared plus learned) as YAML, to pin something by hand. Never writes a file."""
+    from norn.discovery.effective import export_document
+
+    doc = export_document(ctx.inv)
+    if ctx.output != "table":
+        ctx.emit(doc)
+        return
+    import yaml
+
+    sys.stdout.write(yaml.safe_dump(doc, sort_keys=False))
+
+
+@discover.command("clear")
+@click.option("--yes", is_flag=True, help="Do not ask first.")
+@pass_ctx
+def discover_clear(ctx: Ctx, yes: bool) -> None:
+    """Delete the saved estate (estate.json) only. The inventory and topology.json are never touched."""
+    from norn.discovery.estate_store import estate_path
+
+    path = estate_path()
+    if not yes:
+        click.confirm(f"Delete the estate {path}?", abort=True, err=True)
+    try:
+        path.unlink()
+        deleted = True
+    except FileNotFoundError:
+        deleted = False
+    ctx.emit({"Estate": str(path), "Deleted": deleted})
+
+
+@discover.group("hostkeys")
+def discover_hostkeys() -> None:
+    """SSH host keys pinned by `discovery.cisco.host_keys: pin_on_first_use` (the `known_hosts` file next to the estate)."""
+
+
+@discover_hostkeys.command("list")
+@pass_ctx
+def discover_hostkeys_list(ctx: Ctx) -> None:
+    """Every pinned host key: address, key type and SHA256 fingerprint (never the key itself)."""
+    from norn.discovery import hostkeys
+
+    ctx.emit([{"Address": k.address, "KeyType": k.key_type, "Fingerprint": k.fingerprint}
+              for k in hostkeys.list_pinned()])
+
+
+@discover_hostkeys.command("forget")
+@click.argument("address", callback=_ip)
+@click.option("--yes", is_flag=True, help="Do not ask first.")
+@pass_ctx
+def discover_hostkeys_forget(ctx: Ctx, address: str, yes: bool) -> None:
+    """Clear the pinned key of one address, after you have verified out of band that its new key is genuine. The next
+    run pins whatever key the device then presents."""
+    from norn import audit
+    from norn.discovery import hostkeys
+
+    if not yes:
+        click.confirm(f"Forget the pinned SSH host key of {address}? The next discovery run pins whatever key it "
+                      "presents then.", abort=True, err=True)
+    with audit.mode("discover"):
+        forgotten = hostkeys.forget(address)
+    ctx.emit({"Address": address, "Forgotten": forgotten})
+
+
 # ===== cisco ====================================================================================
 @cli.group()
 def cisco() -> None:
@@ -663,7 +1037,7 @@ def panos_test_nat(ctx: Ctx, device: str, from_zone: str | None, to_zone: str | 
     c = _panos_client(ctx, device)
     fz, tz = _zones(c, flow, from_zone, to_zone)
     rule = c.nat_match(flow, fz, tz)
-    nat = _nat_translation(c, rule, None) if rule else None
+    nat = _nat_translation(c, rule, None, flow) if rule else None  # the flow decides a bi-directional rule's direction
     ctx.emit({"Device": device, "FromZone": fz, "ToZone": tz, "Rule": rule or "(no match)",
               "TranslatedSource": nat.new_src if nat else None, "TranslatedDestination": nat.new_dst if nat else None,
               "TranslatedPort": nat.new_port if nat else None})
@@ -935,12 +1309,15 @@ def _serve(ctx: Ctx, port: int, open_browser: bool, verbose: bool, aws_map: bool
 @click.option("--aws-map/--no-aws-map", "aws_map", default=True, show_default=True,
               help="With AWS accounts in the inventory, read them (Describe calls only) at startup and draw the real VPCs, "
                    "subnets, hosts, gateways and load balancers. --no-aws-map shows the plain inventory view.")
+@click.option("--declared-only", is_flag=True,
+              help="Use only what the inventory file declares; ignore the estate learned by `norn discover run`.")
 @pass_ctx
-def serve_cmd(ctx: Ctx, port: int, open_browser: bool, verbose: bool, aws_map: bool) -> None:
+def serve_cmd(ctx: Ctx, port: int, open_browser: bool, verbose: bool, aws_map: bool, declared_only: bool) -> None:
     """Local web UI: topology, multi-packet flow animation, path maps, read-only device console.
 
     With --demo (or `norn demo serve`) it runs against the simulated Acme Corp lab.
     """
+    ctx.declared_only = declared_only
     _serve(ctx, port, open_browser, verbose, aws_map)
 
 
@@ -1086,7 +1463,9 @@ _GLOBAL_FLAGS = {"--no-color", "--debug", "--demo"}
 
 def hoist_global_options(argv: list[str]) -> list[str]:
     """Allow global options anywhere on the line, as the AWS CLI does
-    (`norn trace run ... --output json`)."""
+    (`norn trace run ... --output json`). Click only accepts group options before the subcommand, so these are moved
+    to the front before click sees the line (D7). Everything after a bare `--` is left alone. When you add a global
+    option to `cli`, add it to _GLOBAL_WITH_VALUE or _GLOBAL_FLAGS too, or it will only work before the subcommand."""
     globals_, rest = [], []
     i = 0
     while i < len(argv):
@@ -1112,6 +1491,9 @@ def hoist_global_options(argv: list[str]) -> list[str]:
 
 
 def main() -> None:
+    """Console-script entry point. click runs with standalone_mode=False so that this function maps every failure to
+    an exit code: NornError (a user-facing problem, no traceback) is 1, Ctrl-C is 130, anything unexpected is 1
+    with a one-line message unless --debug asks for the traceback. Messages are `clean`ed: they may hold device text."""
     import warnings
 
     # Inventory and driver warnings: one plain line each, not Python's file:line format.

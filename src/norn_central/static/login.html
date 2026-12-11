@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Norn Central: Sign in</title>
+<link rel="stylesheet" href="/central/static/central.css">
+<script src="/central/static/login.js" defer></script>
+</head>
+<body data-page="login">
+<main id="main">
+<div class="card login">
+<h1>Sign in to Norn Central</h1>
+<form id="lf" novalidate>
+<label for="name">Name</label>
+<input type="text" id="name" name="name" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+<label for="password">Password</label>
+<input type="password" id="password" name="password" autocomplete="current-password" required>
+<div class="row"><button type="submit" class="primary" id="go">Sign in</button></div>
+<p id="lerr" class="warn" role="alert" aria-live="polite"></p>
+</form>
+</div>
+</main>
+</body>
+</html>

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from norn import audit
+from norn import audit, limits
 from norn.credentials import env_value
 from norn.drivers.cisco_acl import AclResult, evaluate_acl
 from norn.drivers.cisco_routing import explain_missing_route, floating_static_note
@@ -21,6 +22,8 @@ from norn.steps import DeviceAt, Egress, StepResult, ipv6_unknown
 
 
 # ---- parsers for specific-lookup commands (no ntc template exists) ---------------
+# ntc-templates only covers the whole CEF table, so a single-destination lookup is read with regexes. Anything these
+# do not recognise yields an empty CefResult, which CiscoClient.cef() turns into a DeviceError (never "no route").
 @dataclass
 class CefEntry:
     kind: str  # nexthop | attached | receive | drop
@@ -42,6 +45,8 @@ _DROP_RE = re.compile(r"^\s+(drop|discard|no route|unresolved|null0)\b", re.M | 
 
 
 def parse_cef(output: str) -> CefResult:
+    """`show ip cef [vrf V] <ip>` -> the matched prefix and its entries: one per ECMP next hop, or a single
+    attached / receive / drop entry. A next hop out of Null0 is reclassified as drop."""
     m = _PREFIX_RE.search(output)
     result = CefResult(prefix=m.group(1) if m else None)
     for nh, intf in _NH_RE.findall(output):
@@ -74,6 +79,10 @@ EVIDENCE_CHARS = 4000
 
 
 class CiscoClient:
+    """One SSH session to one IOS-XE router, read-only (D3). Every command goes through `show()`, which checks the
+    allowlist in readonly.py, audits, caches per command and records Evidence. The session is opened lazily on the
+    first command and closed by close()."""
+
     # device name -> monotonic time of the last auth failure. Shared by all clients (trace and console)
     # so a wrong shared password cannot lock the account on every retry.
     _auth_failed: dict[str, float] = {}
@@ -88,7 +97,22 @@ class CiscoClient:
     connection_override: Any = None
     deadline: Deadline | None = None  # overall trace budget, set by the engine
 
+    _slot: Any = None  # the device_slot context held from before connecting until close()
+
     def _connect(self) -> Any:
+        if self._conn is not None:
+            return self._conn
+        slot = limits.device_slot("ssh", self.device.host or self.device.name, self.deadline)
+        slot.__enter__()
+        try:
+            self._connect_unslotted()
+        except BaseException:
+            slot.__exit__(None, None, None)
+            raise
+        self._slot = slot
+        return self._conn
+
+    def _connect_unslotted(self) -> Any:
         if self._conn is None and CiscoClient.connection_override is not None:
             self._conn = CiscoClient.connection_override(self.device)
         if self._conn is None:
@@ -96,7 +120,10 @@ class CiscoClient:
             from netmiko.exceptions import NetmikoAuthenticationException, NetmikoTimeoutException
             from paramiko.ssh_exception import SSHException
 
-            wait = CiscoClient._auth_failed.get(self.device.name, 0) + AUTH_COOLDOWN - time.monotonic()
+            # No entry means no earlier failure. (A default of 0 made a host up for less than AUTH_COOLDOWN seconds,
+            # such as a fresh CI runner, refuse every first login: time.monotonic() counts from boot.)
+            failed_at = CiscoClient._auth_failed.get(self.device.name)
+            wait = failed_at + AUTH_COOLDOWN - time.monotonic() if failed_at is not None else 0
             if wait > 0:
                 raise DeviceError(f"{self.device.name}: authentication failed earlier; not retrying for another "
                                   f"{int(wait)}s (5 minute cooldown to avoid locking the account)")
@@ -113,6 +140,7 @@ class CiscoClient:
             secret = env_value(self.device.secret_env, required=False)
             if secret:
                 params["secret"] = secret
+            params.update(self._host_key_params())
             try:
                 self._conn = ConnectHandler(**params)
                 # Netmiko sends these itself during login, outside check_cisco_command; session settings only.
@@ -128,6 +156,16 @@ class CiscoClient:
             except SSHException as exc:  # host key checks (ssh_strict) surface here, not as Netmiko errors
                 raise DeviceError(self._ssh_error(exc)) from None
         return self._conn
+
+    def _host_key_params(self) -> dict[str, Any]:
+        """Extra Netmiko host-key options, never a way to turn host-key checking off. A trace checks a device against
+        the keys auto-discovery pinned (`Device.pinned_keys`, D29) as well as known_hosts, read-only: with ssh_strict a
+        key in neither is rejected before authentication, and nothing is ever added. Discovery's client overrides this
+        (discovery/sources/cisco.py), where the pinning itself happens."""
+        path = self.device.pinned_keys
+        if path and os.path.isfile(path) and not os.path.islink(path):
+            return {"alt_host_keys": True, "alt_key_file": path}
+        return {}
 
     def _ssh_error(self, exc: Exception) -> str:
         from paramiko.ssh_exception import BadHostKeyException
@@ -162,6 +200,9 @@ class CiscoClient:
                 audit.log("ssh", self.device.name, command, "error")
                 raise
             audit.log("ssh", self.device.name, command, "ok")
+            # IOS reports errors as a line starting with "% ". "% Network not in table" is a normal BGP answer
+            # (cisco_routing parses it), so it is excluded. `--More--` means paging was not disabled: the output is
+            # cut short, and truncated output must never be parsed as a complete answer.
             if re.search(r"^% (?!Network not in table)|--More--", out, re.M):  # any IOS error line
                 err = re.search(r"^% .*", out, re.M)  # the error line itself, not the caret line above it
                 raise DeviceError(f"{self.device.name}: '{command}' rejected: "
@@ -176,6 +217,9 @@ class CiscoClient:
                 self._conn.disconnect()
             finally:
                 self._conn = None
+                slot, self._slot = self._slot, None
+                if slot is not None:
+                    slot.__exit__(None, None, None)
 
     # ---- typed helpers ---------------------------------------------------------
     @staticmethod
@@ -336,6 +380,13 @@ def unevaluated_features(client: CiscoClient, ingress: str | None, egress: str |
 
 # ---- hop evaluation ---------------------------------------------------------------
 def step(client: CiscoClient, at: DeviceAt, flow: Flow) -> StepResult:
+    """Evaluate one router for one flow: ingress interface, inbound ACL, policy routing, CEF lookup, outbound ACL,
+    unevaluated features (NAT, zone firewall, ip inspect), then ARP if the destination is attached.
+
+    Returns one hop and, when the router forwards the flow, an Egress (interface, next hop, VRF) for the engine to
+    resolve; the driver never picks the next device. A router never rewrites the flow here (NAT is not evaluated, it
+    makes the hop UNKNOWN). Anything the router could not answer raises DeviceError and the engine records an UNKNOWN hop.
+    """
     dev = client.device
     v6 = ipv6_unknown(flow, "cisco", dev.name, "router")  # before any command: the IPv4 allowlist/logic cannot answer
     if v6:
@@ -393,6 +444,8 @@ def step(client: CiscoClient, at: DeviceAt, flow: Flow) -> StepResult:
                        "table; the route-map is not evaluated")
         warnings.append(f"{dev.name}: policy routing on {ingress} (route-map {pbr}) not evaluated")
     deny = (Status.UNKNOWN, Outcome.INCOMPLETE) if pbr else (Status.BLOCK, Outcome.BLOCKED)  # PBR may rescue it
+    # Every "the routing table says drop" result below uses `deny`: with policy routing on the ingress interface the
+    # route-map could still forward the flow, so a BLOCK would be a guess.
 
     # 4. forwarding lookup
     cef = client.cef(flow.dst, vrf)

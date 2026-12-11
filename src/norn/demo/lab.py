@@ -35,6 +35,11 @@ def rid(prefix: str, name: str, n: int = 17) -> str:
 CISCO: dict[str, dict[str, Any]] = {
     "core-rtr1": {
         "hostname": "CORE-RTR1", "model": "C8300-1N1S-6T", "version": "17.12.4", "mgmt": "10.255.0.1",
+        "serial": "FDO2231A0BC",  # `show version` Processor board ID / `show inventory` (discovery identity)
+        "cdp": [{"name": "DIST-RTR2.acme.example", "ip": "10.255.0.2", "platform": "cisco C8300-1N1S-6T",
+                 "local": "GigabitEthernet1", "remote": "GigabitEthernet5", "caps": "Router"}],
+        "lldp": [{"name": "lab-switch", "ip": "192.168.77.5", "local": "GigabitEthernet3", "remote": "Gi0/24",
+                  "caps": "B,R"}],  # outside discovery.scope.login_prefixes: a candidate, never contacted
         "interfaces": [
             {"name": "GigabitEthernet1", "ip": "10.0.0.1/30", "desc": "to fw-dc1 ethernet1/1"},
             {"name": "GigabitEthernet2", "ip": "10.1.10.1/24", "desc": "USERS vlan 10", "acl_in": "USERS-IN"},
@@ -62,6 +67,27 @@ CISCO: dict[str, dict[str, Any]] = {
             "SERVERS-OUT": ["10 permit tcp 10.1.0.0 0.0.255.255 host 10.1.20.10 eq 445",
                             "20 deny tcp any host 10.1.20.10 eq 445 log", "30 permit ip any any"],
         },
+    },
+    # Learned by discovery (a CDP neighbour of core-rtr1); not in INVENTORY, and no preset goes through it.
+    "dist-rtr2": {
+        "hostname": "DIST-RTR2", "model": "C8300-1N1S-6T", "version": "17.12.4", "mgmt": "10.255.0.2",
+        "serial": "FDO2231A0CD",
+        "cdp": [{"name": "CORE-RTR1.acme.example", "ip": "10.255.0.1", "platform": "cisco C8300-1N1S-6T",
+                 "local": "GigabitEthernet5", "remote": "GigabitEthernet1", "caps": "Router"}],
+        "lldp": [],
+        "hsrp": [{"interface": "GigabitEthernet2", "group": 10, "priority": 110, "state": "Active",
+                  "virtual_ip": "10.2.10.254"}],
+        "interfaces": [
+            {"name": "GigabitEthernet2", "ip": "10.2.10.2/24", "desc": "DIST users"},
+            {"name": "GigabitEthernet3", "ip": "10.2.20.2/24", "desc": "DIST servers"},
+            {"name": "GigabitEthernet5", "ip": "10.0.9.2/30", "desc": "to core-rtr1 GigabitEthernet1"},
+            {"name": "GigabitEthernet6", "ip": "169.254.50.2/30", "desc": "AWS Direct Connect transit VIF"},
+            {"name": "Loopback0", "ip": "10.255.0.2/32", "desc": "router-id"},
+        ],
+        "bgp_neighbors": [("169.254.50.1", "64512")],  # in `show ip bgp summary` (no route comes from it)
+        "routes": [("0.0.0.0/0", "10.0.9.1", "GigabitEthernet5", "static")],
+        "arp": {},
+        "acls": {},
     },
 }
 
@@ -147,7 +173,13 @@ PANOS: dict[str, dict[str, Any]] = {
             {"name": "deny-all-log", "from": ["any"], "to": ["any"], "source": ["any"], "destination": ["any"],
              "application": ["any"], "service": ["any"], "action": "deny"},
         ],
-        "nat": [],
+        # Centralised egress: internet-bound traffic leaves with the untrust interface address, whose ENI carries the
+        # Elastic IP the internet gateway needs. Internal (east-west) destinations are not translated.
+        "nat": [
+            {"name": "snat-internet", "from": ["from-tgw"], "to": ["to-tgw"], "source": ["10.0.0.0/8", "100.64.0.0/10"],
+             "destination": ["10.0.0.0/8", "100.64.0.0/10"], "negate_destination": True, "service": ["any"],
+             "snat_interface": "ethernet1/2"},
+        ],
     },
 }
 
@@ -168,7 +200,7 @@ SCM = {
     "rules": {
         "Mobile Users": [
             {"name": "block-ssh-from-mobile", "from": ["trust"], "to": ["any"], "source": ["any"], "destination": ["any"],
-             "application": ["ssh"], "service": ["application-default"], "action": "deny"},
+             "application": ["ssh"], "service": ["svc-ssh"], "action": "deny"},  # an explicit port: provable
             {"name": "allow-corp-web", "from": ["trust"], "to": ["trust"], "source": ["MU-pool"],
              "destination": ["corp-nets"], "application": ["any"], "service": ["svc-https"], "action": "allow"},
             {"name": "allow-corp-dns", "from": ["trust"], "to": ["trust"], "source": ["MU-pool"],
@@ -186,15 +218,18 @@ SCM = {
                       {"name": "branch-12", "ip_netmask": "10.50.12.0/24"}, {"name": "corp-dns", "ip_netmask": "10.30.1.53/32"}],
         "address-groups": [{"name": "corp-nets", "static": ["corp-10"]}, {"name": "branch-nets", "static": ["branch-12"]}],
         "services": [{"name": "svc-https", "protocol": {"tcp": {"port": "443"}}},
-                     {"name": "svc-dns", "protocol": {"udp": {"port": "53"}}}],
+                     {"name": "svc-dns", "protocol": {"udp": {"port": "53"}}},
+                     {"name": "svc-ssh", "protocol": {"tcp": {"port": "22"}}}],
         "service-groups": [],
         "application-groups": [],
         "application-filters": [],
     },
     # Topology crawler (deployment/network config). The IKE gateways carry a sentinel pre-shared key: the SCM
     # keep-list must drop it before anything is cached, logged or shown.
-    "service_connections": [{"name": "SC-US-East", "ipsec_tunnel": "tun-sc-us-east", "region": "us-east-1"}],
-    "remote_networks": [{"name": "branch-12", "ipsec_tunnel": "tun-branch-12", "region": "us-east-1"}],
+    "service_connections": [{"name": "SC-US-East", "ipsec_tunnel": "tun-sc-us-east", "region": "us-east-1",
+                             "subnets": ["10.0.0.0/8"]}],
+    "remote_networks": [{"name": "branch-12", "ipsec_tunnel": "tun-branch-12", "region": "us-east-1",
+                        "subnets": ["10.50.12.0/24"]}],
     "ipsec_tunnels": [{"name": "tun-sc-us-east", "auto_key": {"ike_gateway": [{"name": "ike-sc-us-east"}],
                                                              "ipsec_crypto_profile": "default"}},
                       {"name": "tun-branch-12", "auto_key": {"ike_gateway": [{"name": "ike-branch-12"}]}}],
@@ -211,6 +246,13 @@ ATT_VPN, ATT_INSP = rid("tgw-attach", "vpn-dc1"), rid("tgw-attach", "inspection"
 VPN_DC1, CGW_DC1 = rid("vpn", "dc1"), rid("cgw", "dc1")
 VPN_DC1_OUTSIDE = ("192.0.2.10", "192.0.2.11")  # AWS side of the two tunnels (documentation range)
 ATT_PROD, ATT_SHARED = rid("tgw-attach", "prod"), rid("tgw-attach", "shared")
+# Direct Connect (auto-discovery AD5): a transit VIF in the network account, on a DX gateway attached to the TGW. The
+# attachment has no TGW route table association and no propagation, so no preset's routing changes. dist-rtr2 (the router
+# discovery learns) has the customer end: GigabitEthernet6 169.254.50.2/30 and a BGP neighbour 169.254.50.1.
+DXGW, VIF_DX = "6c1a7d2e-3b4f-4a59-8e70-2f9d1c0b5a43", "dxvif-labtrans"
+ATT_DX = rid("tgw-attach", "dxgw-lab")
+DX_CUSTOMER, DX_AMAZON = "169.254.50.2/30", "169.254.50.1/30"
+DX_SENTINEL = "DEMO-BGP-SENTINEL-dx"  # the keep-list must drop every copy of it
 VPC_INSP, VPC_PROD, VPC_SHARED = rid("vpc", "inspection"), rid("vpc", "prod"), rid("vpc", "shared")
 IGW_INSP = rid("igw", "inspection")
 NAT_INSP = rid("nat", "inspection")
@@ -330,7 +372,7 @@ def _aws_model() -> dict[str, Any]:
     ]
 
     def eni(name: str, acct: str, sub: str, ip: str, group: str, *, instance: str | None = None, index: int = 0,
-            sdc: bool = True, desc: str = "", itype: str = "interface") -> dict[str, Any]:
+            sdc: bool = True, desc: str = "", itype: str = "interface", public: str | None = None) -> dict[str, Any]:
         e = {"NetworkInterfaceId": ENI[name], "SubnetId": s[sub]["SubnetId"], "VpcId": s[sub]["VpcId"], "OwnerId": acct,
              "AvailabilityZone": AZ, "PrivateIpAddress": ip, "PrivateIpAddresses": [{"PrivateIpAddress": ip, "Primary": True}],
              "Groups": [{"GroupId": sg[group]}], "SourceDestCheck": sdc, "InterfaceType": itype,
@@ -339,13 +381,16 @@ def _aws_model() -> dict[str, Any]:
             e["RequesterManaged"] = True  # AWS creates and owns these in the customer's subnet
         if instance:
             e["Attachment"] = {"InstanceId": instance, "DeviceIndex": index, "Status": "attached"}
+        if public:  # an Elastic IP: what an internet gateway needs to forward this ENI's traffic
+            e["Association"] = {"PublicIp": public, "IpOwnerId": acct, "AllocationId": rid("eipalloc", name)}
+            e["PrivateIpAddresses"][0]["Association"] = dict(e["Association"])
         return e
 
     enis = [
         eni("fw-trust", ACCT_NET, "insp-fw-trust", "10.100.1.10", "fw", instance=FW_AWS_INSTANCE, index=1, sdc=False,
             desc="fw-aws-1 ethernet1/1"),
         eni("fw-untrust", ACCT_NET, "insp-fw-untrust", "10.100.2.10", "fw", instance=FW_AWS_INSTANCE, index=2, sdc=False,
-            desc="fw-aws-1 ethernet1/2"),
+            desc="fw-aws-1 ethernet1/2", public="198.51.100.60"),
         eni("web01", ACCT_PROD, "prod-app", "10.20.1.50", "web", instance=rid("i", "web01"), desc="web01"),
         eni("db01", ACCT_PROD, "prod-db", "10.20.2.10", "db", desc="RDSNetworkInterface (orders-db)"),
         eni("dns01", ACCT_SHARED, "shared-svc", "10.30.1.53", "dns", instance=rid("i", "dns01"), desc="dns01"),
@@ -415,6 +460,8 @@ def _aws_model() -> dict[str, Any]:
         att(ATT_INSP, "vpc", VPC_INSP, ACCT_NET, TGW_RT_INSPECTION),
         att(ATT_PROD, "vpc", VPC_PROD, ACCT_PROD, TGW_RT_SPOKES),
         att(ATT_SHARED, "vpc", VPC_SHARED, ACCT_SHARED, TGW_RT_SPOKES),
+        {"TransitGatewayAttachmentId": ATT_DX, "TransitGatewayId": TGW, "TransitGatewayOwnerId": ACCT_NET,
+         "ResourceOwnerId": ACCT_NET, "ResourceType": "direct-connect-gateway", "ResourceId": DXGW, "State": "available"},
     ]
 
     def vpc_att(att_id: str, vpc: str, owner: str, sub: str, appliance: bool = False) -> dict[str, Any]:
@@ -479,6 +526,22 @@ def _aws_model() -> dict[str, Any]:
         }],
         "customer_gateways": [{"CustomerGatewayId": CGW_DC1, "IpAddress": "203.0.113.2", "State": "available",
                                "Type": "ipsec.1", "BgpAsn": "65001", "OwnerId": ACCT_NET}],
+        # Direct Connect (answers as the API gives them, BGP keys included: the AwsEnv keep-list must cut them).
+        "dx_virtual_interfaces": [{
+            "ownerAccount": ACCT_NET, "virtualInterfaceId": VIF_DX, "location": "EqDC2", "connectionId": "dxcon-labcon01",
+            "virtualInterfaceType": "transit", "virtualInterfaceName": "dc1-transit", "vlan": 101, "asn": 65001,
+            "amazonSideAsn": 64512, "authKey": DX_SENTINEL, "amazonAddress": DX_AMAZON, "customerAddress": DX_CUSTOMER,
+            "addressFamily": "ipv4", "virtualInterfaceState": "available", "directConnectGatewayId": DXGW,
+            "customerRouterConfig": f"router bgp 65001\n neighbor 169.254.50.1 password {DX_SENTINEL}\n",
+            "mtu": 8500, "jumboFrameCapable": True, "awsDeviceV2": "EqDC2-lab", "region": REGION, "tags": [],
+            "bgpPeers": [{"bgpPeerId": "dxpeer-labpeer01", "asn": 65001, "authKey": DX_SENTINEL, "addressFamily": "ipv4",
+                          "amazonAddress": DX_AMAZON, "customerAddress": DX_CUSTOMER, "bgpPeerState": "available",
+                          "bgpStatus": "up", "awsDeviceV2": "EqDC2-lab"}]}],
+        "dx_gateways": [{"directConnectGatewayId": DXGW, "directConnectGatewayName": "lab-dxgw", "amazonSideAsn": 64513,
+                         "ownerAccount": ACCT_NET, "directConnectGatewayState": "available"}],
+        "dx_gateway_attachments": [{"directConnectGatewayId": DXGW, "virtualInterfaceId": VIF_DX,
+                                    "virtualInterfaceRegion": REGION, "virtualInterfaceOwnerAccount": ACCT_NET,
+                                    "attachmentState": "attached", "attachmentType": "TransitVirtualInterface"}],
     }
 
 
@@ -535,7 +598,38 @@ links:
     b: {{external: "Internet (ISP-A)"}}
 """
 
+# The seed form (docs/autodiscovery-spec.md section 10) of the same lab: Panorama, the discovery scope and seeds, the
+# Mobile Users pools and the internet exit that cannot be learned. No devices, networks, accounts or other links:
+# one `discover run` has to find those (the golden test, spec section 17).
+SEED_INVENTORY = f"""
+# Acme Corp demo lab, seed form (simulated). Generated by norn.demo.lab.
+panorama:
+  host: {PANORAMA['host']}
+  api_key_env: NORN_PANORAMA_API_KEY
+discovery:
+  scope:
+    login_prefixes: [10.255.0.0/16]
+  cisco:
+    seeds: [10.255.0.1]
+    host_keys: pin_on_first_use
+  aws:
+    base_account_id: "{ACCT_NET}"
+    network_accounts: ["{ACCT_NET}"]
+    role_name: NornReadOnly
+    regions: [{REGION}]
+  prisma: true
+prisma_access:
+  mobile_users: {{folder: Mobile Users, ip_pools: [100.64.0.0/16]}}
+links:
+  - name: dc1-internet
+    a: {{device: fw-dc1, interface: ethernet1/4}}
+    b: {{external: "Internet (ISP-A)"}}
+"""
+
 # ==== preset scenarios ======================================================================
+# Each preset: id, title, `expect` (the outcome tests/test_demo_presets.py asserts), a story that says WHY, and `flow` (the
+# request body for a trace: src, dst, port, protocol, optional application/user/start_at/return). The web UI lists them as
+# scenario cards and `norn demo scenarios` prints them as CLI commands. Changing a device model usually changes a preset.
 PRESETS: list[dict[str, Any]] = [
     {"id": "dc-to-prod-web", "title": "DC user → prod web (HTTPS)", "expect": "REACHABLE",
      "story": "Full hybrid path: IOS-XE ACL, DC firewall via Panorama (HA follow), IPsec to TGW, "
@@ -709,7 +803,13 @@ _installed: dict[str, Any] = {}
 
 
 def install() -> Any:
-    """Plug the simulators in and return the demo Inventory. Idempotent."""
+    """Plug the simulators in and return the demo Inventory. Idempotent.
+
+    Sets the four transport seams (Cisco connection, PAN-OS session, SCM transport, AWS backend): the real drivers, the
+    engine and the read-only guards then run unchanged on top of the simulators. Also sets placeholder credential variables
+    (only where unset), points the discovery cache at a temp directory, and calls `audit.mark_demo()`, after which every
+    audit record in this process carries `"demo": true`. The seams and that flag are process-wide and are never undone, so
+    a test that needs real behaviour afterwards must reset them itself."""
     if "inventory" in _installed:
         return _installed["inventory"]
     from norn import audit
@@ -730,6 +830,9 @@ def install() -> Any:
 
     audit.mark_demo()
     CiscoClient.connection_override = sim_cisco.connect
+    from norn.discovery import hostkeys
+
+    hostkeys.probe_override = sim_cisco.probe_host_key
     XmlApi.session_override = sim_panos.session
     ScmClient.transport_override = sim_scm.get
     AwsEnv.backend_override = sim_aws.backend
@@ -747,6 +850,8 @@ def discovered_addresses() -> dict[str, dict[str, str]]:
     """What `norn inventory discover` would learn from the lab's devices."""
     out: dict[str, dict[str, str]] = {}
     for name, dev in CISCO.items():
+        if f"name: {name}\n" not in INVENTORY:
+            continue  # learned by discovery (dist-rtr2), not declared: the address cache only names inventory devices
         for intf in dev["interfaces"]:
             out[intf["ip"].split("/")[0]] = {"device": name, "interface": intf["name"]}
     for name, dev in PANOS.items():

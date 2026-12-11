@@ -23,6 +23,10 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest==9.2.0",
+    "PyJWT>=2.10,<3",  # the Norn Central tests; same range as the central extra
+]
+central = [
+    "PyJWT>=2.10,<3",  # Norn Central only: signed-token verification (docs/central-spec.md)
 ]
 
 [tool.pytest.ini_options]
@@ -30,6 +34,7 @@ testpaths = ["tests"]
 
 [project.scripts]
 norn = "norn.cli:main"
+norn-central = "norn_central.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -37,3 +42,5 @@ where = ["src"]
 [tool.setuptools.package-data]
 "norn.web" = ["static/*.html"]
 "norn.data" = ["*.json"]
+"norn_central" = ["static/*"]
+"norn.routes" = ["static/*.html", "static/*.js", "static/*.css", "static/vendor/*"]

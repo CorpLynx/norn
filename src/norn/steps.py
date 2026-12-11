@@ -34,10 +34,13 @@ class AwsAt:
 
 @dataclass(frozen=True)
 class PrismaAt:
+    """Traffic enters Prisma Access, either as a source (mobile user or remote network) or from a service connection."""
+
     entry: str  # source | service_connection
     name: str | None = None
 
 
+# Frozen dataclasses on purpose: the engine uses repr(position) in its loop-detection key.
 Position = Union[DeviceAt, AwsAt, PrismaAt]
 
 
@@ -53,6 +56,10 @@ class Egress:
 
 @dataclass
 class StepResult:
+    """What a driver returns for one position. Set at most one of `outcome` (the trace ends here), `next` (continue
+    at this position) and `egress` (the engine works out where the egress leads). `flow` is the flow after any NAT
+    this step applied; the engine passes it to the next step."""
+
     hops: list[Hop]
     flow: Flow
     next: Position | None = None

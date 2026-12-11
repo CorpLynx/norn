@@ -1,0 +1,399 @@
+{
+ "routeviewer": "aws",
+ "account": {
+  "id": "444455556666",
+  "name": "prod"
+ },
+ "region": "us-west-2",
+ "collected": "2026-12-08T14:00:00+00:00",
+ "data": {
+  "Vpcs": [
+   {
+    "VpcId": "vpc-09650df96a7b0173c",
+    "OwnerId": "444455556666",
+    "CidrBlock": "10.20.0.0/16",
+    "State": "available",
+    "IsDefault": false,
+    "CidrBlockAssociationSet": [
+     {
+      "CidrBlock": "10.20.0.0/16",
+      "CidrBlockState": {
+       "State": "associated"
+      }
+     }
+    ],
+    "Ipv6CidrBlockAssociationSet": [],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "prod-dr"
+     }
+    ]
+   }
+  ],
+  "Subnets": [
+   {
+    "SubnetId": "subnet-074cd54233dffb0d7",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "OwnerId": "444455556666",
+    "CidrBlock": "10.20.10.0/24",
+    "State": "available",
+    "AvailabilityZone": "us-west-2a",
+    "AvailableIpAddressCount": 200,
+    "Ipv6CidrBlockAssociationSet": [],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "dr-app-a"
+     }
+    ]
+   },
+   {
+    "SubnetId": "subnet-09c8e0be84e649899",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "OwnerId": "444455556666",
+    "CidrBlock": "10.20.20.0/24",
+    "State": "available",
+    "AvailabilityZone": "us-west-2a",
+    "AvailableIpAddressCount": 200,
+    "Ipv6CidrBlockAssociationSet": [],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "dr-data-a"
+     }
+    ]
+   },
+   {
+    "SubnetId": "subnet-004c7da0661f25bc5",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "OwnerId": "444455556666",
+    "CidrBlock": "10.20.255.0/28",
+    "State": "available",
+    "AvailabilityZone": "us-west-2a",
+    "AvailableIpAddressCount": 200,
+    "Ipv6CidrBlockAssociationSet": [],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "dr-tgw-a"
+     }
+    ]
+   }
+  ],
+  "RouteTables": [
+   {
+    "RouteTableId": "rtb-08b186d10dcffe991",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "OwnerId": "444455556666",
+    "Routes": [
+     {
+      "DestinationCidrBlock": "10.20.0.0/16",
+      "GatewayId": "local",
+      "Origin": "CreateRouteTable",
+      "State": "active"
+     },
+     {
+      "DestinationCidrBlock": "0.0.0.0/0",
+      "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+      "Origin": "CreateRoute",
+      "State": "active"
+     }
+    ],
+    "Associations": [
+     {
+      "Main": true,
+      "RouteTableId": "rtb-08b186d10dcffe991",
+      "AssociationState": {
+       "State": "associated"
+      },
+      "RouteTableAssociationId": "rtbassoc-03d18ce051b9e4d80"
+     },
+     {
+      "Main": false,
+      "SubnetId": "subnet-074cd54233dffb0d7",
+      "RouteTableId": "rtb-08b186d10dcffe991",
+      "AssociationState": {
+       "State": "associated"
+      },
+      "RouteTableAssociationId": "rtbassoc-074cd54233dffb0d7"
+     },
+     {
+      "Main": false,
+      "SubnetId": "subnet-09c8e0be84e649899",
+      "RouteTableId": "rtb-08b186d10dcffe991",
+      "AssociationState": {
+       "State": "associated"
+      },
+      "RouteTableAssociationId": "rtbassoc-09c8e0be84e649899"
+     },
+     {
+      "Main": false,
+      "SubnetId": "subnet-004c7da0661f25bc5",
+      "RouteTableId": "rtb-08b186d10dcffe991",
+      "AssociationState": {
+       "State": "associated"
+      },
+      "RouteTableAssociationId": "rtbassoc-004c7da0661f25bc5"
+     }
+    ],
+    "PropagatingVgws": [],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "prod-dr-rt"
+     }
+    ]
+   }
+  ],
+  "TransitGateways": [
+   {
+    "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+    "OwnerId": "111122223333",
+    "State": "available",
+    "Description": "core-usw2",
+    "Options": {
+     "AmazonSideAsn": 64513,
+     "DefaultRouteTableAssociation": "disable",
+     "DefaultRouteTablePropagation": "disable",
+     "AutoAcceptSharedAttachments": "enable",
+     "VpnEcmpSupport": "enable",
+     "DnsSupport": "enable"
+    },
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "core-usw2"
+     }
+    ]
+   }
+  ],
+  "TransitGatewayAttachments": [
+   {
+    "TransitGatewayAttachmentId": "tgw-attach-079c3955fcb283e45",
+    "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+    "TransitGatewayOwnerId": "111122223333",
+    "ResourceOwnerId": "444455556666",
+    "ResourceType": "vpc",
+    "ResourceId": "vpc-09650df96a7b0173c",
+    "State": "available",
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "prod-dr"
+     }
+    ]
+   }
+  ],
+  "TransitGatewayVpcAttachments": [
+   {
+    "TransitGatewayAttachmentId": "tgw-attach-079c3955fcb283e45",
+    "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "VpcOwnerId": "444455556666",
+    "State": "available",
+    "SubnetIds": [
+     "subnet-004c7da0661f25bc5"
+    ],
+    "Options": {
+     "ApplianceModeSupport": "disable",
+     "DnsSupport": "enable"
+    },
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "prod-dr"
+     }
+    ]
+   }
+  ],
+  "TransitGatewayPeeringAttachments": [],
+  "VpnConnections": [],
+  "CustomerGateways": [],
+  "VpnGateways": [],
+  "VpcPeeringConnections": [],
+  "NatGateways": [],
+  "InternetGateways": [],
+  "EgressOnlyInternetGateways": [],
+  "VpcEndpoints": [],
+  "NetworkInterfaces": [
+   {
+    "NetworkInterfaceId": "eni-00a6ca6a7c51001ec",
+    "InterfaceType": "interface",
+    "Description": "",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "SubnetId": "subnet-074cd54233dffb0d7",
+    "AvailabilityZone": "us-west-2a",
+    "PrivateIpAddress": "10.20.10.31",
+    "PrivateIpAddresses": [
+     {
+      "PrivateIpAddress": "10.20.10.31",
+      "Association": {}
+     }
+    ],
+    "Ipv6Addresses": [],
+    "Association": {},
+    "Groups": [
+     {
+      "GroupId": "sg-0f5f5cad33ee5a74c",
+      "GroupName": "prod-dr-api"
+     }
+    ],
+    "Attachment": {
+     "InstanceId": "i-025e348ec188bbdcc",
+     "InstanceOwnerId": "444455556666"
+    },
+    "TagSet": []
+   },
+   {
+    "NetworkInterfaceId": "eni-0cabbcf3a13d4e542",
+    "InterfaceType": "interface",
+    "Description": "RDSNetworkInterface",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "SubnetId": "subnet-09c8e0be84e649899",
+    "AvailabilityZone": "us-west-2a",
+    "PrivateIpAddress": "10.20.20.50",
+    "PrivateIpAddresses": [
+     {
+      "PrivateIpAddress": "10.20.20.50",
+      "Association": {}
+     }
+    ],
+    "Ipv6Addresses": [],
+    "Association": {},
+    "Groups": [
+     {
+      "GroupId": "sg-0132d074e9caa31fd",
+      "GroupName": "prod-dr-db"
+     }
+    ],
+    "Attachment": {},
+    "TagSet": [],
+    "RequesterId": "amazon-rds"
+   },
+   {
+    "NetworkInterfaceId": "eni-006b684bff0c7d08a",
+    "InterfaceType": "transit_gateway",
+    "Description": "Network Interface for Transit Gateway Attachment tgw-attach-079c3955fcb283e45",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "SubnetId": "subnet-004c7da0661f25bc5",
+    "AvailabilityZone": "us-west-2a",
+    "PrivateIpAddress": "10.20.255.4",
+    "PrivateIpAddresses": [
+     {
+      "PrivateIpAddress": "10.20.255.4",
+      "Association": {}
+     }
+    ],
+    "Ipv6Addresses": [],
+    "Association": {},
+    "Groups": [],
+    "Attachment": {},
+    "TagSet": [],
+    "RequesterId": "amazon-aws"
+   }
+  ],
+  "Instances": [
+   {
+    "InstanceId": "i-025e348ec188bbdcc",
+    "InstanceType": "m6i.large",
+    "State": {
+     "Name": "running"
+    },
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "dr-api-1"
+     }
+    ]
+   }
+  ],
+  "SecurityGroups": [
+   {
+    "GroupId": "sg-0f5f5cad33ee5a74c",
+    "GroupName": "prod-dr-api",
+    "Description": "API servers (DR)",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "OwnerId": "444455556666",
+    "IpPermissions": [
+     {
+      "IpProtocol": "tcp",
+      "IpRanges": [
+       {
+        "CidrIp": "10.0.0.0/8"
+       }
+      ],
+      "Ipv6Ranges": [],
+      "PrefixListIds": [],
+      "UserIdGroupPairs": [],
+      "FromPort": 8080,
+      "ToPort": 8080
+     }
+    ],
+    "IpPermissionsEgress": [
+     {
+      "IpProtocol": "-1",
+      "IpRanges": [
+       {
+        "CidrIp": "0.0.0.0/0"
+       }
+      ],
+      "Ipv6Ranges": [],
+      "PrefixListIds": [],
+      "UserIdGroupPairs": []
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "prod-dr-api"
+     }
+    ]
+   },
+   {
+    "GroupId": "sg-0132d074e9caa31fd",
+    "GroupName": "prod-dr-db",
+    "Description": "Orders replica",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "OwnerId": "444455556666",
+    "IpPermissions": [
+     {
+      "IpProtocol": "tcp",
+      "IpRanges": [],
+      "Ipv6Ranges": [],
+      "PrefixListIds": [],
+      "UserIdGroupPairs": [
+       {
+        "GroupId": "sg-0f5f5cad33ee5a74c"
+       }
+      ],
+      "FromPort": 5432,
+      "ToPort": 5432
+     }
+    ],
+    "IpPermissionsEgress": [
+     {
+      "IpProtocol": "-1",
+      "IpRanges": [
+       {
+        "CidrIp": "0.0.0.0/0"
+       }
+      ],
+      "Ipv6Ranges": [],
+      "PrefixListIds": [],
+      "UserIdGroupPairs": []
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "prod-dr-db"
+     }
+    ]
+   }
+  ],
+  "TransitGatewayRouteTables": {},
+  "PrefixLists": {}
+ },
+ "notes": []
+}

@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: norn-central-data
+# Holds central.db, job output, route snapshots, the audit file and the device-slot locks (spec section 2).
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 10Gi

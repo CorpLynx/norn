@@ -53,6 +53,7 @@ def node_of(end: LinkEnd) -> tuple[str, str]:
 
 
 def make_id(kind: str, a: LinkEnd, b: LinkEnd, inv: Inventory | None = None) -> str:
+    """The stable id of a link, the same whichever end is `a` (see model.link_id)."""
     return link_id(kind, end_to_dict(a, _platform(inv, a)), end_to_dict(b, _platform(inv, b)))
 
 

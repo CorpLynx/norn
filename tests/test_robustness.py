@@ -84,7 +84,7 @@ def _prisma_step(rules, objects=None, flow=None):
     inv = install()
     pool = inv.prisma.mobile_user_pools[0].split("/")[0].rsplit(".", 1)
     src = f"{pool[0]}.{int(pool[1]) + 1}"
-    flow = flow or Flow(src=src, dst="203.0.113.9", protocol="tcp", dst_port=443)
+    flow = flow or Flow(src=src, dst="8.8.8.8", protocol="tcp", dst_port=443)  # global: 203.0.113.x is not public
     return prisma.step(_scm(rules, objects), inv, PrismaAt(entry="source", name="x"), flow)
 
 

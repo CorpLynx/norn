@@ -1,0 +1,334 @@
+{
+ "routeviewer": "aws",
+ "account": {
+  "id": "111111111111",
+  "name": "network"
+ },
+ "region": "us-east-1",
+ "data": {
+  "Vpcs": [
+   {
+    "VpcId": "vpc-aaaa1111",
+    "OwnerId": "111111111111",
+    "CidrBlock": "10.1.0.0/16",
+    "CidrBlockAssociationSet": [
+     {
+      "CidrBlock": "10.1.0.0/16"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "app-a"
+     }
+    ]
+   },
+   {
+    "VpcId": "vpc-bbbb2222",
+    "OwnerId": "111111111111",
+    "CidrBlock": "10.2.0.0/16",
+    "CidrBlockAssociationSet": [
+     {
+      "CidrBlock": "10.2.0.0/16"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "app-b"
+     }
+    ]
+   }
+  ],
+  "Subnets": [
+   {
+    "SubnetId": "subnet-a1",
+    "VpcId": "vpc-aaaa1111",
+    "CidrBlock": "10.1.1.0/24",
+    "AvailabilityZone": "us-east-1a",
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "a-private"
+     }
+    ]
+   },
+   {
+    "SubnetId": "subnet-a2",
+    "VpcId": "vpc-aaaa1111",
+    "CidrBlock": "10.1.2.0/24",
+    "AvailabilityZone": "us-east-1b"
+   },
+   {
+    "SubnetId": "subnet-b1",
+    "VpcId": "vpc-bbbb2222",
+    "CidrBlock": "10.2.1.0/24",
+    "AvailabilityZone": "us-east-1a"
+   }
+  ],
+  "RouteTables": [
+   {
+    "RouteTableId": "rtb-a",
+    "VpcId": "vpc-aaaa1111",
+    "OwnerId": "111111111111",
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "a-private-rt"
+     }
+    ],
+    "Associations": [
+     {
+      "SubnetId": "subnet-a1",
+      "RouteTableId": "rtb-a",
+      "Main": false
+     }
+    ],
+    "Routes": [
+     {
+      "DestinationCidrBlock": "10.1.0.0/16",
+      "GatewayId": "local",
+      "Origin": "CreateRouteTable",
+      "State": "active"
+     },
+     {
+      "DestinationCidrBlock": "0.0.0.0/0",
+      "NatGatewayId": "nat-1",
+      "Origin": "CreateRoute",
+      "State": "active"
+     },
+     {
+      "DestinationCidrBlock": "10.0.0.0/8",
+      "TransitGatewayId": "tgw-1",
+      "Origin": "CreateRoute",
+      "State": "active"
+     },
+     {
+      "DestinationPrefixListId": "pl-corp",
+      "TransitGatewayId": "tgw-1",
+      "Origin": "CreateRoute",
+      "State": "active"
+     },
+     {
+      "DestinationCidrBlock": "10.2.0.0/16",
+      "VpcPeeringConnectionId": "pcx-1",
+      "Origin": "CreateRoute",
+      "State": "active"
+     },
+     {
+      "DestinationCidrBlock": "192.168.0.0/16",
+      "TransitGatewayId": "tgw-gone",
+      "Origin": "CreateRoute",
+      "State": "blackhole"
+     },
+     {
+      "DestinationIpv6CidrBlock": "::/0",
+      "EgressOnlyInternetGatewayId": "eigw-1",
+      "Origin": "CreateRoute",
+      "State": "active"
+     }
+    ]
+   },
+   {
+    "RouteTableId": "rtb-main-a",
+    "VpcId": "vpc-aaaa1111",
+    "OwnerId": "111111111111",
+    "Associations": [
+     {
+      "Main": true,
+      "RouteTableId": "rtb-main-a"
+     }
+    ],
+    "Routes": [
+     {
+      "DestinationCidrBlock": "10.1.0.0/16",
+      "GatewayId": "local",
+      "Origin": "CreateRouteTable",
+      "State": "active"
+     },
+     {
+      "DestinationCidrBlock": "0.0.0.0/0",
+      "GatewayId": "igw-1",
+      "Origin": "CreateRoute",
+      "State": "active"
+     }
+    ]
+   },
+   {
+    "RouteTableId": "rtb-b",
+    "VpcId": "vpc-bbbb2222",
+    "OwnerId": "111111111111",
+    "Associations": [
+     {
+      "Main": true,
+      "RouteTableId": "rtb-b"
+     }
+    ],
+    "Routes": [
+     {
+      "DestinationCidrBlock": "10.2.0.0/16",
+      "GatewayId": "local",
+      "Origin": "CreateRouteTable",
+      "State": "active"
+     },
+     {
+      "DestinationCidrBlock": "10.1.0.0/16",
+      "VpcPeeringConnectionId": "pcx-1",
+      "Origin": "CreateRoute",
+      "State": "active"
+     }
+    ]
+   }
+  ],
+  "TransitGateways": [
+   {
+    "TransitGatewayId": "tgw-1",
+    "OwnerId": "111111111111",
+    "Options": {
+     "AmazonSideAsn": 64512
+    },
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "core-tgw"
+     }
+    ]
+   }
+  ],
+  "TransitGatewayAttachments": [
+   {
+    "TransitGatewayAttachmentId": "tgw-attach-a",
+    "TransitGatewayId": "tgw-1",
+    "ResourceType": "vpc",
+    "ResourceId": "vpc-aaaa1111",
+    "Association": {
+     "TransitGatewayRouteTableId": "tgw-rtb-1",
+     "State": "associated"
+    }
+   },
+   {
+    "TransitGatewayAttachmentId": "tgw-attach-vpn",
+    "TransitGatewayId": "tgw-1",
+    "ResourceType": "vpn",
+    "ResourceId": "vpn-1",
+    "Association": {
+     "TransitGatewayRouteTableId": "tgw-rtb-1",
+     "State": "associated"
+    }
+   }
+  ],
+  "TransitGatewayVpcAttachments": [
+   {
+    "TransitGatewayAttachmentId": "tgw-attach-a",
+    "VpcId": "vpc-aaaa1111",
+    "SubnetIds": [
+     "subnet-a2"
+    ]
+   }
+  ],
+  "TransitGatewayRouteTables": {
+   "tgw-rtb-1": {
+    "TransitGatewayId": "tgw-1",
+    "AdditionalRoutesAvailable": false,
+    "Routes": [
+     {
+      "DestinationCidrBlock": "10.1.0.0/16",
+      "Type": "propagated",
+      "State": "active",
+      "TransitGatewayAttachments": [
+       {
+        "TransitGatewayAttachmentId": "tgw-attach-a",
+        "ResourceId": "vpc-aaaa1111",
+        "ResourceType": "vpc"
+       }
+      ]
+     },
+     {
+      "DestinationCidrBlock": "10.9.0.0/16",
+      "Type": "static",
+      "State": "active",
+      "TransitGatewayAttachments": [
+       {
+        "TransitGatewayAttachmentId": "tgw-attach-vpn",
+        "ResourceId": "vpn-1",
+        "ResourceType": "vpn"
+       }
+      ]
+     },
+     {
+      "DestinationCidrBlock": "10.66.0.0/16",
+      "Type": "static",
+      "State": "blackhole"
+     }
+    ]
+   }
+  },
+  "VpnConnections": [
+   {
+    "VpnConnectionId": "vpn-1",
+    "CustomerGatewayId": "cgw-1",
+    "TransitGatewayId": "tgw-1",
+    "State": "available",
+    "Options": {
+     "TunnelOptions": [
+      {
+       "OutsideIpAddress": "192.0.2.10",
+       "TunnelInsideCidr": "169.254.10.0/30"
+      },
+      {
+       "OutsideIpAddress": "192.0.2.11",
+       "TunnelInsideCidr": "169.254.11.0/30"
+      }
+     ]
+    },
+    "VgwTelemetry": [
+     {
+      "OutsideIpAddress": "192.0.2.10",
+      "Status": "UP"
+     },
+     {
+      "OutsideIpAddress": "192.0.2.11",
+      "Status": "DOWN"
+     }
+    ]
+   }
+  ],
+  "CustomerGateways": [
+   {
+    "CustomerGatewayId": "cgw-1",
+    "IpAddress": "198.51.100.2",
+    "State": "available"
+   }
+  ],
+  "VpcPeeringConnections": [
+   {
+    "VpcPeeringConnectionId": "pcx-1",
+    "RequesterVpcInfo": {
+     "VpcId": "vpc-aaaa1111"
+    },
+    "AccepterVpcInfo": {
+     "VpcId": "vpc-bbbb2222"
+    }
+   }
+  ],
+  "NatGateways": [
+   {
+    "NatGatewayId": "nat-1",
+    "VpcId": "vpc-aaaa1111",
+    "SubnetId": "subnet-a2",
+    "NatGatewayAddresses": [
+     {
+      "PrivateIp": "10.1.2.10",
+      "PublicIp": "198.51.100.200"
+     }
+    ]
+   }
+  ],
+  "PrefixLists": {
+   "pl-corp": [
+    "172.20.0.0/16",
+    "172.21.0.0/16"
+   ]
+  }
+ }
+}

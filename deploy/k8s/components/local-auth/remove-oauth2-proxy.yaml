@@ -1,0 +1,28 @@
+# Strategic-merge deletes: drop the sidecar, its volumes, and the proxy ConfigMap and Secret from the base.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: norn-central
+spec:
+  template:
+    spec:
+      containers:
+        - name: oauth2-proxy
+          $patch: delete
+      volumes:
+        - name: proxy-config
+          $patch: delete
+        - name: proxy-secrets
+          $patch: delete
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: oauth2-proxy-config
+$patch: delete
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: oauth2-proxy-secrets
+$patch: delete

@@ -1,4 +1,9 @@
-"""Hop-by-hop orchestration across Cisco, PAN-OS, Prisma Access and AWS."""
+"""Hop-by-hop orchestration across Cisco, PAN-OS, Prisma Access and AWS.
+
+`Tracer` is the trace loop. It finds where the source lives, asks the driver for that position what it would do with
+the flow (`steps.StepResult`), and follows the answer to the next position until the path ends. The engine owns
+topology (inventory links, next-hop owners, the learned-link view); drivers only answer for one device or one cloud
+walk. `Clients` holds the lazily created, read-only connections one trace shares. See docs/dev/core.md."""
 
 from __future__ import annotations
 
@@ -13,11 +18,13 @@ from norn.drivers import cisco_iosxe, panos, prisma
 from norn.errors import CancelToken, Cancelled, Deadline, NornError, ReadOnlyViolation
 from norn.inventory import Device, Inventory, LinkEnd
 from norn.models import Flow, Hop, Outcome, Status, TraceResult
+from norn.netutil import longest_match
 from norn.steps import AwsAt, DeviceAt, Egress, Position, PrismaAt, StepResult
 
 DEFAULT_MAX_HOPS = 64  # hops in the result (source, device, AWS component and link hops all count)
 ONPREM_SITE = "On-prem"
 PRISMA_SITE = "Prisma Access"
+LEAD_NOTE = "not in Norn's estate (lead recorded)"
 
 
 def _failure(exc: Exception) -> str:
@@ -27,6 +34,7 @@ def _failure(exc: Exception) -> str:
 
 
 def _audit_kind(pos: Position, inv: Inventory) -> str:
+    """The audit `kind` (ssh|panos|scm|aws) for the transport a position is served by."""
     if isinstance(pos, DeviceAt) and pos.device in inv.devices:
         return "ssh" if inv.devices[pos.device].platform == "cisco_iosxe" else "panos"
     return "scm" if isinstance(pos, PrismaAt) else "aws"
@@ -111,6 +119,10 @@ class Clients:
 
 
 class Tracer:
+    """One trace run. A Tracer is single use: its Deadline starts in __init__, and `trace` or `trace_with_return`
+    closes the clients when done. Callbacks (`progress`, `on_event`) are for the CLI spinner and the web UI; an
+    exception in one never breaks a trace. `cancel` is the only way another thread stops a trace (D19, Deadline)."""
+
     def __init__(self, inv: Inventory, *, max_hops: int = DEFAULT_MAX_HOPS, check_return: bool = True,
                  progress: Callable[[str], None] | None = None, timeout: float | None = None,
                  cancel: CancelToken | None = None, on_event: Callable[[dict], None] | None = None,
@@ -155,6 +167,8 @@ class Tracer:
 
     # ---- locations (for map grouping) ---------------------------------------------------------------
     def device_location(self, dev: Device) -> dict[str, str]:
+        """Base `Hop.location` for a device: its AWS account/region if it has an `aws:` block, else its site.
+        `_step` merges this under whatever the driver put on each hop."""
         if dev.aws and dev.aws.account:
             acct = self.inv.account(dev.aws.account)
             loc = {"cloud": "aws", "account": acct.account_id if acct else dev.aws.account,
@@ -166,6 +180,10 @@ class Tracer:
 
     # ---- source --------------------------------------------------------------------------------
     def locate_source(self, flow: Flow, start_at: str | None) -> tuple[Position, Hop]:
+        """Decide where the trace starts, and return the first (INFO) hop saying how that was decided.
+        Order matters, most specific first: --start-at, an inventory network prefix (its gateway device), a Prisma
+        Access pool or prefix, an address a device owns, then a search of every AWS account/region for an ENI with
+        that IP. Anything else is an error: Norn does not guess where an address lives."""
         def info(summary: str, location: dict[str, str]) -> Hop:
             return Hop(domain="engine", node=flow.src, component="source", status=Status.INFO, summary=summary,
                        location=location)
@@ -174,6 +192,12 @@ class Tracer:
             dev = self.inv.device(start_at)
             return DeviceAt(device=start_at), info(f"starting at {start_at} (--start-at)", self.device_location(dev))
         net = self.inv.network_for(flow.src)
+        if self.inv.unresolved_networks:  # learned networks whose gateway discovery could not tell (never guessed)
+            hit = longest_match(flow.src, self.inv.unresolved_networks)
+            if hit and (net is None or ipaddress.ip_network(hit).prefixlen > ipaddress.ip_network(net.prefix).prefixlen):
+                raise NornError(f"can't tell where {flow.src} lives: {hit} is connected on "
+                                f"{', '.join(self.inv.unresolved_networks[hit])} and discovery could not tell which is "
+                                "its gateway. Pass --start-at <device> with one of them.")
         if net:
             gw = self.inv.device(net.gateway)
             return (DeviceAt(device=net.gateway, vrf=net.vrf),
@@ -204,6 +228,8 @@ class Tracer:
 
     # ---- dispatch -------------------------------------------------------------------------------
     def _step(self, pos: Position, flow: Flow) -> StepResult:
+        """Hand the flow to the driver that serves this kind of position. The engine, not the driver, adds the
+        base `location` to each hop, so every driver gets map grouping for free."""
         if isinstance(pos, DeviceAt):
             dev = self.inv.device(pos.device)
             self.progress(f"querying {dev.name} ({dev.platform})")
@@ -238,6 +264,7 @@ class Tracer:
                         "hops": [{"node": h.node, "status": h.status.value, "component": h.component} for h in new]})
 
     def _from_link_end(self, there: LinkEnd) -> Position:
+        """Turn the far end of an inventory link into the position the trace continues from."""
         if there.device:
             return DeviceAt(device=there.device, arrival_interface=there.interface, arrival_ip=there.next_hop)
         if there.aws_tgw_attachment:
@@ -257,6 +284,12 @@ class Tracer:
         return ips[0] if ips else None
 
     def _resolve_egress(self, eg: Egress, flow: Flow) -> tuple[Position | None, Outcome | None, str, Hop | None]:
+        """Where does a device's egress lead? Returns (next position, terminal outcome, reason, link/engine hop);
+        exactly one of the first two is set. The order is the rule: a link on (device, interface or next hop) wins,
+        then an AWS-hosted appliance re-enters AWS, then "connected" means REACHABLE, then a next hop owned by an
+        inventory device, and only then do we decide between EXITED and INCOMPLETE. Every branch that cannot be
+        sure (half-known link, duplicate address owners, internal next hop not in the inventory) is INCOMPLETE with
+        an UNKNOWN hop (D19, D24); EXITED needs the destination provably outside every known network."""
         dev = self.inv.device(eg.device)
         hit = self.view.from_device(eg.device, eg.interface, eg.next_hop)
         if isinstance(hit, Unusable):  # never guess: a link norn only half knows does not forward the trace
@@ -266,6 +299,14 @@ class Tracer:
             lk, there = hit.link, hit.far_end
             hop = link_hop(hit, lk.name, f"{eg.device} {eg.interface} -> {there.label()}", self.tagged)
             if there.external:
+                # A declared external link (ISP, carrier, partner) may legitimately carry private destinations; only a
+                # destination inside one of the inventory's own networks proves the flow should not leave here.
+                if self.inv.network_for(flow.dst) is not None:
+                    why = (f"{flow.dst} is in a known internal network but the path leaves via {eg.device} "
+                           f"{eg.interface} to {there.external}; a misroute or a missing route, not verified")
+                    return None, Outcome.INCOMPLETE, why, Hop(domain="engine", node=eg.device, component="next-hop",
+                                                              status=Status.UNKNOWN, summary=why,
+                                                              location=self.device_location(dev))
                 return None, Outcome.EXITED, f"leaves via {eg.device} {eg.interface} to {there.external}", hop
             return self._from_link_end(there), None, "", hop
         if dev.aws:
@@ -290,27 +331,42 @@ class Tracer:
             return None, Outcome.INCOMPLETE, why, Hop(domain="engine", node=eg.device, component="next-hop",
                                                        status=Status.UNKNOWN, summary=why)
         hint = "run 'norn inventory discover' or add a link"
+        if self._leaves_known_network(eg.next_hop) and not self.inv.outside_known_networks(flow.dst):
+            why = (f"{flow.dst} is an internal address but {eg.device} forwards it to {eg.next_hop}, a public next hop "
+                   "outside the inventory; a misroute or a missing route, not verified")
+            return None, Outcome.INCOMPLETE, why, Hop(domain="engine", node=eg.device, component="next-hop",
+                                                      status=Status.UNKNOWN, summary=why,
+                                                      location=self.device_location(dev))
         if self._leaves_known_network(eg.next_hop):
+            exit_hop = Hop(domain="engine", node=eg.device, component="next-hop", status=Status.INFO,
+                           summary=f"leaves via {eg.device} to {eg.next_hop}, a global address outside the inventory",
+                           location=self.device_location(dev))
+            self._note_lead(eg, exit_hop)
             return None, Outcome.EXITED, (f"next hop {eg.next_hop} from {eg.device} is not in the inventory "
-                                          f"({hint})"), Hop(domain="engine", node=eg.device, component="next-hop",
-                                                            status=Status.INFO,
-                                                            summary=f"leaves via {eg.device} to {eg.next_hop}, "
-                                                                    "a global address outside the inventory",
-                                                            location=self.device_location(dev))
+                                          f"({hint})"), exit_hop
         why = (f"next hop {eg.next_hop} from {eg.device} is an internal address that is not in the inventory, "
                f"so the path beyond it cannot be verified ({hint})")
-        return None, Outcome.INCOMPLETE, why, Hop(domain="engine", node=eg.device, component="next-hop",
-                                                  status=Status.UNKNOWN, summary=why,
-                                                  location=self.device_location(dev))
+        internal_hop = Hop(domain="engine", node=eg.device, component="next-hop", status=Status.UNKNOWN, summary=why,
+                           location=self.device_location(dev))
+        self._note_lead(eg, internal_hop)
+        return None, Outcome.INCOMPLETE, why, internal_hop
+
+    def _note_lead(self, eg: Egress, hop: Hop) -> None:
+        """Auto-discovery (spec 8): a next hop no known device owns, inside the login scope or a learned VPC, is left as
+        a lead for the next discovery run. Only the local leads file is written; nothing is sent, and a failure here
+        never changes the trace."""
+        try:
+            from norn.discovery.leads import maybe_record_from_trace
+
+            if eg.next_hop and maybe_record_from_trace(self.inv, eg.next_hop, eg.device):
+                hop.details.append(LEAD_NOTE)
+        except Exception:  # noqa: BLE001
+            pass
 
     def _leaves_known_network(self, ip: str) -> bool:
         """True only for a global address outside every inventory network. A private address, an address inside an
         inventory network, or text that is not an IP is internal/unclear (never guess that it left)."""
-        try:
-            addr = ipaddress.ip_address(ip)
-        except ValueError:
-            return False
-        return addr.is_global and self.inv.network_for(ip) is None
+        return self.inv.outside_known_networks(ip)
 
     def _failure_outcome(self, exc: Exception, pos: Position) -> tuple[bool, Hop | None]:
         """Shared handling for a driver or egress-resolution failure: (cancelled, UNKNOWN hop to append)."""
@@ -328,6 +384,7 @@ class Tracer:
 
     # ---- main loop ---------------------------------------------------------------------------------
     def trace(self, flow: Flow, start_at: str | None = None) -> TraceResult:
+        """Forward trace only. Closes the device and AWS connections when it returns."""
         return self._trace(flow, start_at, close=True)
 
     def trace_with_return(self, flow: Flow, start_at: str | None = None) -> TraceResult:
@@ -370,6 +427,10 @@ class Tracer:
             self.clients.close()
 
     def _trace(self, flow: Flow, start_at: str | None, *, close: bool) -> TraceResult:
+        """The loop. Each pass: loop check, driver step, then either a verdict, an explicit next position, or an
+        egress for `_resolve_egress`. Nothing in here raises for a device failure: the failure becomes an UNKNOWN hop
+        and the trace ends INCOMPLETE with the hops found so far (never guess, D24). `close=False` lets
+        `trace_with_return` keep the connections open for the second trace."""
         original = flow
         hops: list[Hop] = []
         warnings: list[str] = []
@@ -379,10 +440,15 @@ class Tracer:
         try:
             pos, first = self.locate_source(flow, start_at)
             hops.append(first)
+            # Each pass of this loop is one position. The cap on passes only guards against a driver that returns no
+            # hops; the user-visible limit is the number of hops in the result (checked next).
             for _ in range(self.max_hops):  # step cap: a loop guard; the real limit is len(hops) below
                 if len(hops) >= self.max_hops:
                     break
-                key = f"{pos!r}|{flow.src}|{flow.dst}"
+                # Loop detection: the same position with the same (possibly NAT-rewritten) flow seen twice means
+                # the network forwards in a circle. Protocol and ports are in the key because NAT or a different
+                # port can legitimately revisit a device (D24).
+                key = f"{pos!r}|{flow.src}|{flow.dst}|{flow.protocol}|{flow.src_port}|{flow.dst_port}"
                 if key in visited:
                     outcome, reason = Outcome.BLOCKED, f"forwarding loop: {pos} visited twice"
                     break
@@ -408,6 +474,8 @@ class Tracer:
                 self._emit_hops(res.hops)
                 warnings.extend(res.warnings)
                 flow = res.flow
+                # A driver ends the trace (outcome), names the next position itself (AWS to device, Prisma to a link,
+                # GWLB resume), or reports an egress and leaves "where does that go" to the engine.
                 if res.outcome:
                     outcome, reason = res.outcome, res.reason
                     break
@@ -450,6 +518,7 @@ class Tracer:
             if close:
                 self.clients.close()
 
+        # Everything below runs after the loop: cancel handling, the never-guess downgrade, numbering the hops.
         if cancelled:  # keep the hops found so far; never a verified result
             self.cancel.cancel()
             outcome, reason = Outcome.INCOMPLETE, "cancelled by user"

@@ -103,6 +103,15 @@ map. These tints are always pale; a saturated colour on the canvas is always a s
 grey: a dashed link is a tunnel, a heavy link is a TGW attachment. Device icons keep their own colours; nodes off the traced path
 are faded and greyed so the path stands out.
 
+**Lines never cross a device they do not connect.** A straight link that would pass within `CLEAR` (40px) of another
+device's centre is drawn as a gentle curve that bows away from it (`bendOf`, computed once per render). Trace segments and
+the packet stream between the same two devices follow the same curve, so the path and the link stay one line.
+
+**Box titles** sit in their own layer above the links, on a halo of the box's fill, so a link never runs through the text.
+They grow as the map shrinks (accounts, VPCs and site/Prisma/account boxes alike), but never past the width of their box;
+a title too long for its box even at its smallest size is cut with "…" and keeps the whole text as a tooltip.
+Interface labels at link ends that would overlap step further out along their link.
+
 **Level of detail.** The topology shows more as you zoom in. `apply()` sets `#stage[data-lod]` from
 the zoom scale (`LOD_MID` 0.75, `LOD_NEAR` 1.3) and `--z`:
 
@@ -170,9 +179,11 @@ No web fonts: the page must work offline and its CSP blocks them.
 +-----------+--------------------------------------+------------------+
 ```
 
-- Grid areas: `top`, `verd`, `left`, `ws`, `sim`, `insp`. Columns are 288px, flexible, 400px.
+- Grid areas: `top`, `verd`, `left`, `ws`, `sim`, `insp`. Columns are 288px, flexible, 400px. The
+  playback panel is `clamp(180px, 30vh, 264px)` tall until the user resizes it, so a short window keeps its canvas.
 - Below 1180px the side columns narrow. Below 900px everything stacks and the page scrolls; the
-  canvas then only zooms with Ctrl/⌘+scroll so it never traps the page.
+  canvas then only zooms with Ctrl/⌘+scroll so it never traps the page (the canvas hint says which). A trace started
+  from the scenario list, which is at the bottom of the stacked page, scrolls its verdict into view.
 - New global inputs go in the top bar's flow form. New per-trace facts go in the verdict band (if
   they change the answer) or the inspector summary (if they qualify it). New per-hop data goes in
   the hop detail and the inspector's Hop tab. New views of the same trace become a tab, either on
@@ -184,7 +195,8 @@ No web fonts: the page must work offline and its CSP blocks them.
 individual borders. The required fields (source, destination, protocol, port) are one bar; the
 optional ones are a second, quieter bar. A focused cell gets a 2px accent inset ring. An invalid cell
 gets a red ring and the message appears in the list under the form. A new field is a
-`<label>Caption<input></label>` cell in the right bar.
+`<label>Caption<input></label>` cell in the right bar. Placeholders describe the value ("IP address",
+"1-65535", "optional"); never an example address, which looks like a filled-in value in live mode.
 
 **Buttons.** Primary: filled accent blue, one per region at most (Trace, Play). Secondary: `--raised`
 with a `--line2` border. Ghost: no border, `--sel` on hover (transport controls, canvas tools).
@@ -194,6 +206,9 @@ happens ("Trace", "Cancel trace", "Copy output"); no arrows or icons appended to
 **Verdict band.** A flag in the status colour holding a glyph and the outcome, then the facts
 (label in muted, value in text), then one tick per hop in path order. A tick is a button: it
 carries the hop's status glyph and colour and jumps to that hop. The current hop has an ink ring. The whole band is washed with the outcome colour.
+Keep it short: a plain Reachable shows "Exit code 0" (the meaning is a tooltip, the flag already says it); every other
+outcome spells its exit code out. A symmetric return path is one line with its detail clipped (whole text on hover); an
+asymmetric or unknown one may wrap, because then the detail is the answer.
 
 **Scenario and history rows.** Rows, not cards. An outlined glyph disc shows the expected
 outcome (outlined and lightly filled because it is an expectation, not a result). The selected row
@@ -235,8 +250,11 @@ path map lives only on the canvas). It opens when the user clicks a
 device on the canvas (Device tab) or explicitly picks a step: an event row, a verdict tick, the
 "Stopped at" link or a path-map hop (Hop tab). Playback, the step buttons, arrow keys and the
 scrubber never open it. A deep link with `step=` or `node=` opens it. Its × button hides it again
-and returns focus to the canvas. Opening shifts the camera by half the lost width so the view keeps
-its centre, and pans a clicked device back into view if the panel would cover it. Underlined tabs. Key/value facts use `dl.kv`. Evidence is a `details` per request
+and returns focus to the canvas. Opening re-frames the traced path if all of it was on screen (so the
+narrower canvas never crops it); otherwise it shifts the camera by half the lost width so the view keeps
+its centre. Either way it pans a clicked device back into view if the panel would cover it. The Device
+tab shows the device at the current step until the user clicks a device; picking a step goes back to
+following the hop, and a step that is not a device (a link) says so. Underlined tabs. Key/value facts use `dl.kv`. Evidence is a `details` per request
 with the request in monospace as its summary.
 
 **Console.** Always dark, in both themes, because it is a terminal. The prompt is pinned under
@@ -255,6 +273,8 @@ the canvas goes in a corner and uses `--raised`, `--line` and `--lift`.
 
 **Empty and error states.** An empty region says what to do next in one sentence. An error says
 what happened and how to fix it; it never apologises and never says only "something went wrong".
+Live mode has no scenarios, so its empty hop list points at the form instead. The canvas hint goes away
+for good once a trace starts (it sat on top of the path).
 
 ## Motion
 
@@ -334,6 +354,24 @@ These come from `AGENTS.md` and are tested.
 7. Are all trace and device values escaped?
 8. Do the tests pass (`.venv/bin/pytest -q`), and have you looked at it in a browser
    (`norn demo serve`) in both themes?
+
+## The routes page
+
+`norn routes build` writes a separate offline page (`src/norn/routes/static/`), not a view in the app: it answers
+"what does every table say about this address?", which is not one of the three questions above. It follows this guide
+where it can:
+
+- Neutral tokens from the tables above (`theme.js` holds them for the page and its canvas). Blue is the interface,
+  the selection, search matches and the route walk, which is neutral information like a lookup hop.
+- **No status colours.** A walk's outcome (`local`, `leaves`, `blackhole`, `no route`, `loop`, `unresolved`) is a word
+  in a neutral tag, never green or red: a walk never asks a device anything. The one exception is a state a device
+  reports as bad (a VPN tunnel DOWN), set in the warn text colour.
+- Platform chips are neutral; device boxes keep pale platform tints, as groups do on the canvas.
+- The canvas is paper in both themes. The theme choice lasts for the page view (no storage).
+- Every walk ends with the `norn trace run` command that asks the devices, set in monospace.
+
+Not yet aligned there: it uses cytoscape for its graph (not the app's canvas code), its own layout and controls, and
+no glyphs on walk outcomes.
 
 ## Not yet aligned
 

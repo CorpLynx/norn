@@ -15,6 +15,8 @@ from norn.viz.svg import render_svg
 
 
 def _payload(trace: dict[str, Any]) -> dict[str, Any]:
+    """What the viewer's script receives for one trace: both SVGs (on-screen without header, download with), the trace
+    itself (its hops carry evidence only if the caller left it in) and the node order for the packet-flow animation."""
     pm = build_map(trace)
     flow = trace.get("Flow") or {}
     port = f":{flow['dst_port']}" if flow.get("dst_port") else ""
@@ -30,13 +32,17 @@ def _payload(trace: dict[str, Any]) -> dict[str, Any]:
 
 
 def _json_for_script(data: Any) -> str:
-    # Escape so device output can't close the <script> element.
+    # The JSON sits inside a <script> element, so device output must not be able to end it ("</script>"), start an HTML
+    # comment, or break a JS string: < > & become \u escapes (still the same characters once parsed) and so do U+2028/9.
     return (json.dumps(data, default=str)
             .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
             .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029"))
 
 
 def render_html(traces: list[dict[str, Any]], *, title: str = "Norn path map") -> str:
+    """One offline page for one or more traces. Evidence is NOT removed here: callers strip it first (`cli.write_map`) unless
+    the user asked for it, in which case the banner is shown. The data is substituted last, so text inside a trace that
+    looks like a placeholder (`__VERSION__`) is never replaced."""
     payload = [_payload(t) for t in traces]
     has_evidence = any(h.get("evidence") for t in traces for h in t.get("Hops") or [])
     return (_PAGE.replace("__TITLE__", title.replace("<", "&lt;"))

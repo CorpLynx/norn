@@ -443,6 +443,5 @@ def test_ui_return_stream_rules():
 
 
 def test_ui_csp_is_unchanged():
-    assert server.PAGE_CSP == ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                               "connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; "
-                               "frame-ancestors 'none'")
+    assert re.sub(r"'sha256-[A-Za-z0-9+/]+=*'", "<hash>", server.PAGE_CSP) == ("default-src 'none'; script-src <hash>; style-src 'unsafe-inline'; connect-src 'self'; "
+                               "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")

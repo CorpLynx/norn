@@ -1,3 +1,8 @@
+"""Thin wrapper over ntc-templates (TextFSM) used by the Cisco driver and its routing/ACL helpers.
+
+It exists so that every parse failure is a DeviceError, never an empty list (AGENTS.md rule 3, D24).
+"""
+
 from __future__ import annotations
 
 from typing import Any

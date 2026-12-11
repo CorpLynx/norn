@@ -3,6 +3,121 @@
 Short records of choices made while building norn. Each one says why it was made, so a later
 change can be judged against the original reason. Newest first.
 
+## D29. Norn learns the estate; the inventory becomes seeds and scope (2026-12-09)
+
+The owner's goal is a tool that keeps its own picture of the network current instead of relying on a hand-written
+YAML that goes stale. Spec `docs/autodiscovery-spec.md`. It extends D18 from links to everything the inventory
+declares, and amends D5:
+- Norn contacts what an authoritative source names (Panorama's firewalls, AWS) and addresses inside the owner's
+  `discovery.scope.login_prefixes`. A CDP/LLDP neighbour is a lead, never a fact, and never a login outside that
+  scope. This replaces D18's "no login to a device the inventory does not name".
+- SSH host keys of discovered routers are pinned on first use, inside the scope only. The key is fetched alone before
+  any login, so credentials go only to the pinned key; first use is drift for review; a changed key is refused.
+- AWS accounts come from Organizations through a separate `NornOrgReader` role whose guard allows two calls, with the
+  owners of Transit Gateway attachments as the fallback.
+- New read-only access G1-G11 (Cisco CDP/LLDP/inventory/HSRP/VRRP, `ec2:DescribeRegions`, three Direct Connect calls,
+  two Organizations calls) approved. The SCM Mobile Users endpoint was not: those pools stay declared. The SCM
+  keep-list keeps `subnets` (prefix strings only) for service connections and remote networks (approved later).
+- What is learned is kept in an estate with provenance, states (active, stale, missing, gone) and drift between runs.
+  Declared entries still win field by field and are never rewritten; `--declared-only` ignores the estate. A source
+  that fails is never evidence that something is gone. Discovery never runs inside a trace.
+- A device's identity is its serial. A declared device without a serial is also matched by its `host`, when that is
+  the one address a single learned device was logged in at. Otherwise turning discovery on for a hand-written
+  inventory would add a learned copy of each router and make its addresses ambiguous (found while checking AD6).
+- Norn Central reloads its inventory when the saved estate changes: checked at each trace start and every minute.
+  A partial run (exit 4) or a run from the command line reaches Central's traces and map without a restart.
+
+## D28. Norn Central signs people in with a name and password for the proof of concept (2026-12-09)
+
+The owner chose name and password for the proof of concept, with Entra to follow by SAML. Norn Central now checks
+passwords itself in a `local` mode (spec section 16): scrypt hashes in a Secret, server-side sessions behind an
+HttpOnly cookie, lockouts per name and per address, and one answer for every failed sign-in. With no sidecar in
+front, the pod must listen beyond loopback, so rule C3 gains its one exception (`listen: 0.0.0.0` in local mode,
+the NetworkPolicy admitting only the VPC). The session layer is written for SAML to reuse; the plan is
+`docs/central-saml-plan.md`, not yet approved. `proxy-oidc` stays: Entra OIDC needs no new code if SAML turns out
+not to be required.
+
+## D27. Norn Central: one shared Norn for a team (2026-12-09)
+
+The owner asked for a version of Norn that several people use at once from a central UI. It is a second program in
+this repository, `norn-central` (`src/norn_central/`, spec `docs/central-spec.md`), not a mode of `norn serve`:
+- `norn serve` keeps rule 7 (single user, loopback, one-time code). Norn Central replaces rule 7 with rules C1-C12
+  (AGENTS.md): oauth2-proxy sidecar, a verified signed token on every request, roles, owners and sharing.
+- Traces and the console run in-process through `norn.web.server.App`, which already runs traces in threads. Every
+  other command runs as a `norn ... -o json` subprocess job with a fixed argv template: exact parity with the CLI,
+  isolation, and a safe stop (reads only). Each job writes its own audit file, merged into the main log by the one
+  central process, because the rotating audit handler is not safe with several writers.
+- Norn gains four seams that leave single-user Norn unchanged: device slots across processes (`norn.limits`), the
+  actor in audit records, the actor in the AWS session name, and an `on_trace` hook plus a central mode in `app.html`.
+- `docs/auth-spec.md` (sign-in design) is folded in; Entra stays the assumed identity provider, verified as generic
+  OIDC. New dependency for Norn Central only: `PyJWT` (the `central` extra).
+- One replica in version 1 (SQLite, in-memory run state).
+
+## D26. The base identity may come from a web identity token (EKS IRSA) (2026-12-09)
+
+Approved by the owner. On EKS with IRSA, botocore turns the pod's web identity token into the base credentials with
+`sts:AssumeRoleWithWebIdentity`. Norn's guard refused that call, so Norn could not start there. EKS Pod Identity
+needed no change: its credentials come over HTTP from the node agent, which is not an API call.
+- The base session gets its own guard (`readonly.install_aws_base_guard`): the read-only allowlist plus that one
+  call. Per-account sessions (AssumeRole or a profile) keep `install_aws_guard`, which refuses it.
+- An account with no `role_arn` or `profile` reads with the base session itself, so it keeps the base guard.
+- The exchange is audited after it happens (`device: base`, `ok` or `error`), never with its token or parameters.
+- `_AWS_ALLOWED` and the IAM policy files are unchanged: the call is authorized by the hub role's trust policy, not
+  by `NornReadOnly`.
+
+## D25. `norn routes`: every route table, read once, searched offline (2026-12-09)
+route-viewer (a separate tool that already collected through Norn's clients) is folded into Norn as `norn routes`
+(`src/norn/routes/`, spec in `docs/routes-spec.md`). It answers what every table says about an address or range,
+which no trace does: a lookup in every table, a prefix search, a route walk from any table, and one offline page.
+- **A walk is not a trace.** It reads saved tables only. Its outcomes are `local`, `leaves`, `blackhole`, `no-route`,
+  `loop`, `unresolved` (never PASS/BLOCK/REACHABLE/EXITED), it has no verdict exit codes, and it ends with the
+  `norn trace run` command that asks the devices. Captures never feed the engine (tested).
+- **Owners, not rules.** Hosts come from ENIs and the D22 instance fields. Security groups are names only; the routes
+  collector no longer reads `DescribeSecurityGroups`. Rules belong to the trace and the AWS map.
+- **No guard changes.** Every request was already allowed and goes through the usual clients, audit (mode `routes`)
+  and keep-lists. The gaps this leaves (unassociated TGW route tables, internet gateway names, exact VPN tunnel joins,
+  Cisco IPv6) are listed in the spec, section 7, each needing its own approval.
+- **Page rules.** Rule 10 holds: `default-src 'none'`, every script by SHA-256 hash (no `'unsafe-inline'` script),
+  JSON escaped for `<`, `>`, `&`, U+2028/9, no external URLs, no storage APIs. Written 0600 (rule 9). The page is a
+  separate offline file, like the path maps, not a view in `norn serve`: the design guide admits UI only for the
+  trace's questions. It carries three vendored libraries (cytoscape MIT, klay EPL-1.0, cytoscape-klay MIT; licenses
+  beside them in `routes/static/vendor/`), Norn's first third-party JavaScript.
+- **Not brought over:** route-viewer's security group rule display, its AWS CLI collection script (it runs outside
+  Norn's guards; its files still load) and its moto-based tests. The route-viewer folder was then removed: Norn is the
+  only copy. Notices for the vendored libraries are in `THIRD_PARTY.md`.
+
+## D24. Engine review: confident answers where Norn should say UNKNOWN (2026-12-04)
+A review of every engine (seven parallel reviews, each finding checked against the code and most reproduced) found no way to
+change device state or bypass a guard, but several places that gave a confident verdict on a guess. Fixed:
+- **EXITED needs the destination outside every known network** (`Inventory.outside_known_networks`: global, not multicast,
+  in no inventory network), not only the exit point. Applies to a public next hop (engine), an AWS internet gateway, a
+  VGW/VPN exit with no link, and Prisma Access with no service-connection route (now UNKNOWN for an internal destination).
+  A declared `external` link (ISP, carrier, partner) may carry private destinations, so it is INCOMPLETE only for a
+  destination inside an inventory network.
+- **Internet gateway:** AWS forwards only from a source with a public IPv4 or EIP: none is BLOCK, an ENI that cannot be
+  found is UNKNOWN. A NAT gateway's public IP counts for the traffic it translated.
+- **Failed reads:** an AWS prefix list that cannot be read raises (it used to be "no entries", and swallowed deadline and
+  cancel); an SCM page without a `data` list raises; an empty SCM rulebase is UNKNOWN, not "interzone default denies";
+  SCM paging follows `total`.
+- **Return flow:** `Flow.reply` marks the return trace. IOS ACL `established` / lone `ack` match a reply (never a new flow),
+  ICMP is echo-reply for a reply in IOS ACLs and AWS NACLs. A return trace that EXITED is symmetry UNKNOWN (exit 4).
+- **IOS ACL entries** with several TCP flags or match-any/match-all, or a precedence/tos qualifier (any protocol), are
+  uncertain.
+- **AWS SG references** match within one VPC or over an active peering the walk crossed; anything else (including across a
+  Transit Gateway, whose referencing option Norn does not read) is UNKNOWN. A CIDR allow still wins.
+- **Prisma:** `application-default` is uncertain (Norn does not know App-ID default ports; the demo's ssh deny rule now
+  names tcp/22). Service source ports are checked. Tied service connections are UNKNOWN. An IPv6 address range no longer
+  crashes the hop.
+- **PAN-OS NAT:** a bi-directional static rule matched by an inbound flow to the translated address is the reverse
+  translation (DNAT to the original address); an unresolvable or ambiguous case is UNKNOWN. A translated pool or subnet is
+  UNKNOWN (the address is chosen per session); an interface-address `ip` is the interface's own address (mask dropped).
+  A post-NAT egress interface without a zone is UNKNOWN.
+- **Loop key** includes protocol and ports. The demo's fw-aws-1 now source-NATs internet-bound traffic to its untrust
+  interface, whose ENI has an Elastic IP (the internet gateway check needs it, as real AWS does).
+Still open from the review (not fixed here; details, effort and order in `docs/engine-review-open.md`): Cisco CEF "no route" parsed as a discard route, NAT detection on early BLOCKs
+and abbreviated interface names, incomplete ARP as PASS, the per-check peer-ENI lookup that can raise AmbiguousEni, NACLs
+that are not returned, AssumeRole not audited, inventory host/port validation, and the discovery items.
+
 ## D23. Renamed to Norn (2026-11-24)
 The tool was `nettrace` in code and docs while the UI was already branded Norn. One name now, everywhere. This is a clean
 break: there are no users yet, so there are no `nettrace` aliases, no fallback environment variables and no deprecation
@@ -42,6 +157,10 @@ calls that already existed (VPCs, subnets, ENIs, security groups, route tables, 
 - **Hop to node.** `web/topology.py` maps AWS hops by structured fields only: an ENI/source/security-group hop to its instance
   (or inventory device), `nat-gateway`/`internet-gateway`/endpoint/`nlb`/`target-group`/`tgw` hops to their node, otherwise the
   VPC router node. A host address claimed by two nodes is never attributed to either.
+- **Layout (2026-12-03).** The Internet node has its own row above the accounts, centred over the internet gateways (at the far
+  right its links crossed every account). An account's default VPC does not draw its empty subnets; its meta line counts them
+  ("6 empty subnets not drawn"). Subnets with hosts, and every subnet of a non-default VPC, are always drawn. The UI bends any
+  link (and trace segment) whose straight line would run over an unrelated device, so a line never reads as a path through it.
 
 ## D21. PrivateLink and Network Load Balancers are followed to the real target (2026-11-15)
 A flow to an interface endpoint ENI or an NLB node ENI used to end "delivered to the ENI". It now continues: endpoint ->

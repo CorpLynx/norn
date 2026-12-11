@@ -9,6 +9,8 @@ from norn.errors import DeviceError
 
 
 def get(endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
+    """The `ScmClient.transport_override` seam: answer one SCM GET from the SCM model in lab.py, paged like the real API
+    (`data`, `offset`, `limit`, `total`). Unknown endpoints raise a 404 DeviceError."""
     folder = params.get("folder")
     offset, limit = int(params.get("offset", 0)), int(params.get("limit", 500))
     if endpoint == "/config/security/v1/security-rules":

@@ -154,8 +154,9 @@ address objects) try three sources in order:
 1. Firewall local config (`action=get`).
 2. Panorama-pushed config on the firewall, `/config/panorama/...` (`action=show`, i.e. running config,
    then `get`).
-3. Panorama device-group chain and shared (`action=get` on Panorama, no target). This step is best
-   effort: Panorama errors are swallowed and the lookup returns None.
+3. Panorama device-group chain and shared (`action=get` on Panorama, no target). Each source that
+   fails is recorded; if no source finds the entry and any failed, the lookup raises "config lookup
+   incomplete" instead of reporting nothing found (D24).
 
 Evidence is stored on the `XmlApi`. Through Panorama, all firewalls share one evidence list. Each hop
 slices it from its start index, and the request label ends in `[via Panorama, target=<serial>]`.
@@ -167,7 +168,8 @@ Routed mode, per hop:
    inventory). The response fields are `interface`, `nh` (`ip`/other) and `ip`.
 4. Run `test nat-policy-match` with pre-NAT zones. When a rule matches, read the rule config
    (`config get`, local vsys rulebase, then Panorama pre/post) to find the translated source and
-   destination. Address objects resolve to their first IP.
+   destination. An address object must resolve to one address; a pool, subnet or range raises rather than
+   guessing which address applies (D24).
 5. If there is destination NAT, do a second FIB lookup on the translated destination. That interface's
    zone becomes `to_zone`.
 6. Run `test security-policy-match` (from/to/source/destination/protocol/port, plus application and

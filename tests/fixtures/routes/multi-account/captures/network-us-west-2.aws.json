@@ -1,0 +1,176 @@
+{
+ "routeviewer": "aws",
+ "account": {
+  "id": "111122223333",
+  "name": "network"
+ },
+ "region": "us-west-2",
+ "collected": "2026-12-08T14:00:00+00:00",
+ "data": {
+  "Vpcs": [],
+  "Subnets": [],
+  "RouteTables": [],
+  "TransitGateways": [
+   {
+    "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+    "OwnerId": "111122223333",
+    "State": "available",
+    "Description": "core-usw2",
+    "Options": {
+     "AmazonSideAsn": 64513,
+     "DefaultRouteTableAssociation": "disable",
+     "DefaultRouteTablePropagation": "disable",
+     "AutoAcceptSharedAttachments": "enable",
+     "VpnEcmpSupport": "enable",
+     "DnsSupport": "enable"
+    },
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "core-usw2"
+     }
+    ]
+   }
+  ],
+  "TransitGatewayAttachments": [
+   {
+    "TransitGatewayAttachmentId": "tgw-attach-08d2583f79b65103e",
+    "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+    "TransitGatewayOwnerId": "111122223333",
+    "ResourceOwnerId": "111122223333",
+    "ResourceType": "peering",
+    "ResourceId": "tgw-0b7a2c60cef80c8f3",
+    "State": "available",
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "use1-usw2-peering"
+     }
+    ],
+    "Association": {
+     "TransitGatewayRouteTableId": "tgw-rtb-021c77a4dcad73ec9",
+     "State": "associated"
+    }
+   },
+   {
+    "TransitGatewayAttachmentId": "tgw-attach-079c3955fcb283e45",
+    "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+    "TransitGatewayOwnerId": "111122223333",
+    "ResourceOwnerId": "444455556666",
+    "ResourceType": "vpc",
+    "ResourceId": "vpc-09650df96a7b0173c",
+    "State": "available",
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "prod-dr"
+     }
+    ],
+    "Association": {
+     "TransitGatewayRouteTableId": "tgw-rtb-01033f95d96e48bad",
+     "State": "associated"
+    }
+   }
+  ],
+  "TransitGatewayVpcAttachments": [
+   {
+    "TransitGatewayAttachmentId": "tgw-attach-079c3955fcb283e45",
+    "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+    "VpcId": "vpc-09650df96a7b0173c",
+    "VpcOwnerId": "444455556666",
+    "State": "available",
+    "SubnetIds": [
+     "subnet-004c7da0661f25bc5"
+    ],
+    "Options": {
+     "ApplianceModeSupport": "disable",
+     "DnsSupport": "enable"
+    },
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "prod-dr"
+     }
+    ]
+   }
+  ],
+  "TransitGatewayPeeringAttachments": [
+   {
+    "TransitGatewayAttachmentId": "tgw-attach-08d2583f79b65103e",
+    "RequesterTgwInfo": {
+     "TransitGatewayId": "tgw-0b7a2c60cef80c8f3",
+     "OwnerId": "111122223333",
+     "Region": "us-east-1"
+    },
+    "AccepterTgwInfo": {
+     "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+     "OwnerId": "111122223333",
+     "Region": "us-west-2"
+    },
+    "State": "available",
+    "Status": {
+     "Code": "available"
+    },
+    "Tags": [
+     {
+      "Key": "Name",
+      "Value": "use1-usw2-peering"
+     }
+    ]
+   }
+  ],
+  "VpnConnections": [],
+  "CustomerGateways": [],
+  "VpnGateways": [],
+  "VpcPeeringConnections": [],
+  "NatGateways": [],
+  "InternetGateways": [],
+  "EgressOnlyInternetGateways": [],
+  "VpcEndpoints": [],
+  "NetworkInterfaces": [],
+  "Instances": [],
+  "SecurityGroups": [],
+  "TransitGatewayRouteTables": {
+   "tgw-rtb-01033f95d96e48bad": {
+    "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+    "Name": "dr-rt",
+    "Routes": [
+     {
+      "DestinationCidrBlock": "0.0.0.0/0",
+      "Type": "static",
+      "State": "active",
+      "TransitGatewayAttachments": [
+       {
+        "TransitGatewayAttachmentId": "tgw-attach-08d2583f79b65103e",
+        "ResourceId": "tgw-0b7a2c60cef80c8f3",
+        "ResourceType": "peering"
+       }
+      ]
+     }
+    ],
+    "AdditionalRoutesAvailable": false
+   },
+   "tgw-rtb-021c77a4dcad73ec9": {
+    "TransitGatewayId": "tgw-0643b2b3fb5df59ba",
+    "Name": "peer-rt",
+    "Routes": [
+     {
+      "DestinationCidrBlock": "10.20.0.0/16",
+      "Type": "propagated",
+      "State": "active",
+      "TransitGatewayAttachments": [
+       {
+        "TransitGatewayAttachmentId": "tgw-attach-079c3955fcb283e45",
+        "ResourceId": "vpc-09650df96a7b0173c",
+        "ResourceType": "vpc"
+       }
+      ]
+     }
+    ],
+    "AdditionalRoutesAvailable": false
+   }
+  },
+  "PrefixLists": {}
+ },
+ "notes": []
+}

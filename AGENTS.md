@@ -7,9 +7,13 @@ and where to look next. Detail lives in `docs/`:
 |---|---|
 | `docs/architecture.md` | changing the engine, adding a driver, or debugging a trace |
 | `docs/gaps-and-roadmap.md` | picking up the next piece of work, or judging whether a result can be trusted |
+| `docs/engine-review-open.md` | open findings from the 2026-12-04 engine review (what is still over-confident, audit gaps) |
 | `docs/decisions.md` | wondering why something is built the way it is (and before reversing it) |
 | `docs/discovery-spec.md` | building the topology crawler (`norn topology ...`); rationale is in `docs/topology-discovery-design.md` |
+| `docs/autodiscovery-spec.md` | changing auto-discovery (`norn discover ...`, the estate, the effective inventory): D29; it extends the crawler above to every component |
 | `docs/design-guide.md` | changing the web UI: colour, type, layout, components, motion (the UI is branded "Norn") |
+| `docs/routes-spec.md` | changing `norn routes` (every route table, searched offline); D25 records what was decided |
+| `docs/central-spec.md` | changing Norn Central (`src/norn_central/`, `deploy/`): the shared multi-user Norn; D27, rules C1-C13 below; password sign-in in section 16, Entra SAML plan in `docs/central-saml-plan.md` |
 | `README.md` | user-facing install, configuration and command reference |
 
 ## Intent
@@ -79,7 +83,14 @@ and `--query` (JMESPath) accepted anywhere on the line.
    `--timeout`); every new request path must call `deadline.check()` before it sends (it also raises `Cancelled`
    when the user cancels from the web UI or Ctrl-C; that ends INCOMPLETE "cancelled by user" with the hops so far). A trace with any UNKNOWN hop never ends
    REACHABLE or EXITED: the engine downgrades it to INCOMPLETE (exit 4). A next hop that is not in the inventory ends EXITED only if it is a global
-   address outside every inventory network; an internal or unparseable one is an UNKNOWN `next-hop` hop (D19). Any driver or egress-resolution exception becomes an UNKNOWN hop
+   address outside every inventory network; an internal or unparseable one is an UNKNOWN `next-hop` hop (D19). EXITED also
+   needs the flow's destination to be outside every known network (`Inventory.outside_known_networks`), at every exit: a
+   public next hop, an AWS internet gateway (which also needs the source to have a public IP or EIP, else BLOCK), a VGW/VPN
+   exit with no link, Prisma Access with no service-connection route; a declared `external` link is EXITED unless the
+   destination is in an inventory network (D24). A failed read is never an empty answer (AWS prefix lists, SCM pages without
+   a `data` list, an empty SCM rulebase): UNKNOWN. The return flow carries `Flow.reply`: stateless filters (IOS `established`,
+   ICMP echo-reply in ACLs and NACLs) match it as a reply. A return trace that EXITED is symmetry UNKNOWN (exit 4). An AWS
+   security-group reference outside one VPC or a crossed active peering is UNKNOWN. Any driver or egress-resolution exception becomes an UNKNOWN hop
    (hops so far are kept). Parser failures raise `DeviceError`; they never mean "no rows".
 4. **Credentials come from environment variables only.** The inventory names the variables
    (`*_env` keys) and never holds secrets. Never print credential values, including in
@@ -122,6 +133,31 @@ and `--query` (JMESPath) accepted anywhere on the line.
    `<`/`>`/`&`/U+2028-escaped (`_json_for_script`). The page's CSP is `default-src 'none'`; JSON and error responses carry it too. Keep the
    viewer free of external URLs so it works offline and can't leak trace data.
 
+### Norn Central (`src/norn_central/`, `docs/central-spec.md` section 10)
+
+Norn Central is a second program: one Norn shared by a team behind single sign-on. Every rule above holds for it, and
+rule 7 is replaced there by these:
+- C1. No device request path of its own: devices only through Norn (`App` in-process, or a `norn` subprocess).
+- C2. One way in: a verified signed token, or in `local` mode a valid session cookie, on every request but
+  `/healthz` and the sign-in pages (`/login`, `/logout`, `/api/login`, static files); dev sign-in only with `--demo`
+  on loopback; plain identity headers are never trusted.
+- C3. Bind 127.0.0.1 only, no `--host`; the oauth2-proxy sidecar is the only route from outside the pod. The one
+  exception: `listen: 0.0.0.0` in `local` mode, where Norn Central checks passwords itself and the NetworkPolicy
+  admits only the VPC.
+- C4. Host, Origin, `X-Norn-Client`, JSON-only 64 KiB bodies in 10 s; no CORS; strict CSP on everything.
+- C5. Roles only from the token or from `users.yaml` (local mode); deny by default; no default admin.
+- C6. Traces and jobs are the owner's unless shared; admin reads of private items are audited.
+- C7. Jobs run `norn` with argv from fixed templates and validated values: never a shell, a user flag or a user path;
+  environment from an allowlist.
+- C8. Every device request is audited with the actor (`audit.actor`); never tokens, cookies or credential values.
+- C9. Data at rest: directories 0700, files 0600 (SQLite too), never through a symlink.
+- C10. Hop evidence only for `map.evidence` holders, with the banner; pages escape device output, use no external URLs
+  and no browser storage.
+- C11. Per-user and total limits, device slots (`norn.limits`); 429 with `Retry-After`.
+- C12. Inventory and credentials are never edited through Norn Central.
+- C13. Passwords exist only as scrypt hashes in `users.yaml` (a Secret): never in config, argv, the environment,
+  logs, audit or errors; no default users; failed sign-ins get one answer whatever the reason (spec section 16).
+
 ## Status (as of 2026-11-08)
 
 - v0.4.0. It works end to end in simulation: a custom EC2 simulator for AWS (`demo/sim_aws.py`), canned Cisco, PAN-OS, Panorama and SCM
@@ -141,8 +177,8 @@ and `--query` (JMESPath) accepted anywhere on the line.
 - It is not yet known whether Prisma Access is managed by **Panorama** (device groups such as
   `Mobile_User_Device_Group`) or by **Strata Cloud Manager**. The code assumes SCM. This is roadmap
   item R2.
-- Test suite: `.venv/bin/pytest -q` (~734 tests: guards, hardening, audit/console scope, never-guess and robustness cases,
-  ACL and netutil units, and all 17 demo presets). It uses the demo lab's simulators as the harness.
+- Test suite: `.venv/bin/pytest -q` (~1750 tests, about 100 s; see docs/dev/testing.md: guards, hardening, audit/console scope, never-guess and robustness cases,
+  ACL and netutil units, and all 19 demo presets). It uses the demo lab's simulators as the harness.
 
 ## Code map
 
@@ -163,17 +199,30 @@ src/norn/
     sim_scm.py      Strata Cloud Manager GET simulator
     sim_aws.py      EC2 Describe/Search simulator with per-account visibility and filters
   web/
-    server.py       stdlib HTTP server: /api/bootstrap, /api/trace, /api/trace/cancel, /api/traces[/id], /api/console
+    server.py       stdlib HTTP server: /api/bootstrap, /api/trace, /api/trace/progress, /api/trace/cancel, /api/traces[/id], /api/console
     topology.py     hop -> topology node mapping (Locator, overlay) and auto topology from an inventory
     static/app.html the single-page UI (no external assets)
+  limits.py         device slots across threads and processes (Norn Central, N1); inactive unless NORN_DEVICE_LOCK_DIR
+  routes/           `norn routes` (D25, docs/routes-spec.md): every route table read once, searched offline. Never imported
+                    by the engine. A route walk is not a trace: its outcomes are lookup.OUTCOMES, never verdicts
+    collect.py      reads every table through the usual clients into capture files (0600) + manifest.routes.json
+    parsers/        aws.py, panos.py, iosxe.py: capture files -> Snapshot (model.py); PAN-OS XML through defusedxml
+    topology.py     joins sources by next-hop address; lookup.py: LPM in every table, prefix search, route walk
+    report.py       what `routes lookup` prints; build.py: captures -> resolved snapshot, --from matching
+    diff.py         `routes diff`: two snapshots compared where both collected; unread or uncollected is never "removed"
+    render.py       one offline page: static/ (routing.js mirrors lookup.py, tests compare them; vendor/ cytoscape+klay)
   viz/
     model.py        trace JSON -> PathMap (nodes, edges with SG/NACL badges, containers, layout)
     svg.py          static self-contained SVG (icons, boxes, badges, header)
     html.py         single-file offline viewer: SVG + hop list + evidence pane, pan/zoom, deep links
   netutil.py        protocol/port tables, prefix and wildcard matching
+  aws_read.py       the AWS Describe reads the web map and `norn routes` share (one reader, D25); instances cut to D22 fields
   discovery/        learned links (D18, docs/discovery-spec.md): model, policy (`topology:`), store (topology.json), join,
                     merge, view (engine hook), plan (--dry-run), observe/ parsers + secret keep-lists, clients (discovery
-                    allowlists + per-device budget), crawl (`norn topology crawl`)
+                    allowlists + per-device budget), crawl (`norn topology crawl`); auto-discovery (D29,
+                    docs/dev/autodiscovery.md): estate + estate_store (facts, states, drift), effective (declared +
+                    learned -> Inventory), run (`norn discover run`), sources/ (one per platform), hostkeys (pin on
+                    first use)
   credentials.py    env-var lookup
   drivers/
     cisco_iosxe.py  Netmiko client + per-hop evaluation (CEF, route, ACLs, ARP)
@@ -188,6 +237,9 @@ src/norn/
     aws.py          AwsEnv (sessions, cached calls, lookups) + AwsWalker (SG/NACL/RT/TGW/GWLB/NAT/...)
 inventory.example.yaml   annotated inventory; real one is inventory.yaml (git-ignored)
 iam/norn-readonly-policy.json   minimal IAM policy for the per-account role
+src/norn_central/   Norn Central (D27, docs/central-spec.md): config, authn (signed tokens), authz (roles),
+                    store (SQLite), jobs (norn subprocesses), kinds (every job), scheduler, app, server, static/
+deploy/            Norn Central image, kustomize base, oauth2-proxy config, IAM (CloudFormation)
 ```
 
 ## Working on it

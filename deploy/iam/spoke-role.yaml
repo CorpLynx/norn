@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: NornReadOnly in one account (deploy as a StackSet to every spoke account). Read-only, trusted by the Norn Central hub role.
+Parameters:
+  HubRoleArn:
+    Type: String
+    Description: ARN of the hub role (output of hub-role.yaml).
+  ExternalId:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: Shared secret the hub must present as sts:ExternalId.
+  SessionTagsEnabled:
+    Type: String
+    AllowedValues: ["true", "false"]
+    Default: "false"
+    Description: Leave false (recommended; disable session tags on the Pod Identity association). Norn does not use them.
+Conditions:
+  AllowTagSession:
+    Fn::Equals: [{Ref: SessionTagsEnabled}, "true"]
+Resources:
+  NornReadOnlyRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: NornReadOnly
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {AWS: {Ref: HubRoleArn}}
+            Action: "sts:AssumeRole"
+            Condition:
+              StringEquals: {"sts:ExternalId": {Ref: ExternalId}}
+          - Fn::If:
+              - AllowTagSession
+              - Effect: Allow
+                Principal: {AWS: {Ref: HubRoleArn}}
+                Action: "sts:TagSession"
+              - Ref: AWS::NoValue
+      Policies:
+        - PolicyName: NornReadOnly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: NornReadOnly
+                Effect: Allow
+                Resource: "*"
+                Action:
+                  - ec2:DescribeNetworkInterfaces
+                  - ec2:DescribeSubnets
+                  - ec2:DescribeVpcs
+                  - ec2:DescribeRouteTables
+                  - ec2:DescribeNetworkAcls
+                  - ec2:DescribeSecurityGroups
+                  - ec2:GetManagedPrefixListEntries
+                  - ec2:DescribeTransitGateways
+                  - ec2:DescribeTransitGatewayAttachments
+                  - ec2:DescribeTransitGatewayVpcAttachments
+                  - ec2:DescribeTransitGatewayPeeringAttachments
+                  - ec2:SearchTransitGatewayRoutes
+                  - ec2:DescribeVpcEndpoints
+                  - ec2:DescribeNatGateways
+                  - ec2:DescribeVpcPeeringConnections
+                  - ec2:DescribeVpnGateways
+                  - ec2:DescribeVpcEndpointServices
+                  - ec2:DescribeVpcEndpointServiceConfigurations
+                  - ec2:DescribeInstances
+                  - elasticloadbalancing:DescribeLoadBalancers
+                  - elasticloadbalancing:DescribeListeners
+                  - elasticloadbalancing:DescribeTargetGroups
+                  - elasticloadbalancing:DescribeTargetHealth
+                  - elasticloadbalancing:DescribeTargetGroupAttributes
+                  - elasticloadbalancing:DescribeLoadBalancerAttributes
+                  - ec2:DescribeVpnConnections
+                  - ec2:DescribeCustomerGateways
+                  - ec2:DescribeRegions
+                  - directconnect:DescribeVirtualInterfaces
+                  - directconnect:DescribeDirectConnectGateways
+                  - directconnect:DescribeDirectConnectGatewayAttachments

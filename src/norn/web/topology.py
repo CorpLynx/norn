@@ -16,6 +16,7 @@ from __future__ import annotations
 import copy
 import ipaddress
 import re
+import time
 from typing import Any
 
 from norn.inventory import Inventory
@@ -93,6 +94,8 @@ def annotate_addresses(topology: dict[str, Any], inv: Inventory) -> dict[str, An
 
 # ==== hop -> node ============================================================================
 class Locator:
+    """Index of a topology's match keys (see the module docstring) so a hop or an address finds its node quickly."""
+
     def __init__(self, topology: dict[str, Any]):
         self.nodes = topology["nodes"]
         self.by_device: dict[str, str] = {}
@@ -133,6 +136,7 @@ class Locator:
         return best[1] if best else None
 
     def hop(self, h: dict[str, Any], flow: dict[str, Any]) -> str | None:
+        """The node id a hop belongs to, or None (engine link hops and anything the topology does not draw)."""
         domain, comp, node = h.get("domain"), h.get("component"), h.get("node", "")
         loc = h.get("location") or {}
         if domain in ("cisco", "panos"):
@@ -173,7 +177,14 @@ class Locator:
 
 
 def overlay(topology: dict[str, Any], trace: dict[str, Any]) -> dict[str, Any]:
-    """Where each hop sits on the topology, the node path, and per-node status."""
+    """Where each hop sits on the topology, the node path, and per-node status.
+
+    hop_nodes   hop index (as text) -> node id or None
+    step_index  hop index -> position in `path`: where the packet is drawn after that hop
+    path        node ids in order, consecutive repeats collapsed; the destination node is appended when the flow was delivered
+    status      node id -> worst hop status there (BLOCK > UNKNOWN > WARN > PASS > INFO)
+    dest        {"node", "reached"}; a destination is only "reached" for REACHABLE or EXITED
+    The UI draws this over the topology and steps through it; a return trace gets its own overlay the same way."""
     loc = Locator(topology)
     flow = trace.get("Flow") or {}
     final = trace.get("FinalFlow") or flow
@@ -211,9 +222,14 @@ def overlay(topology: dict[str, Any], trace: dict[str, Any]) -> dict[str, Any]:
 
 
 # ==== auto topology for a real inventory ==========================================================
-def auto_topology(inv: Inventory) -> dict[str, Any]:
+def auto_topology(inv: Inventory, *, state: Any = None, now: float | None = None) -> dict[str, Any]:
     """Columns: Prisma Access | one box per site | one box per AWS account. Hand-tuned positions
-    are not possible without a saved layout, so this is a readable grid."""
+    are not possible without a saved layout, so this is a readable grid.
+
+    Learned data (docs/autodiscovery-spec.md 9, 11): a device in `inv.learned` carries `learned: {state, age_seconds,
+    sources}`; learned and inferred links from the topology store (read-only; `state` is a StoreState, loaded from the
+    cache when None and the inventory's `topology:` policy allows learned links) are added with kind "learned" or
+    "inferred", `age_seconds` and `state` (fresh | stale). Declared links are unchanged; nothing is added without data."""
     groups: list[dict[str, Any]] = []
     nodes: list[dict[str, Any]] = []
     links: list[dict[str, Any]] = []
@@ -294,24 +310,70 @@ def auto_topology(inv: Inventory) -> dict[str, Any]:
     max_bottom = cy + row_h_max
     nodes.append({"id": "internet", "label": "Internet", "sub": "outside known networks", "kind": "external",
                   "x": x + 120, "y": 160, "cidrs": ["0.0.0.0/0"]})
+    def end_node(end: Any) -> str | None:
+        if end.device:
+            return end.device
+        if end.prisma_service_connection and inv.prisma:
+            return "prisma-access"
+        if end.external:
+            return "internet"
+        if end.aws_account:
+            acct = inv.account(end.aws_account)
+            return f"aws-{acct.account_id}" if acct else None
+        return None
+
     for link in inv.links:
-        ends = []
-        for end in (link.a, link.b):
-            if end.device:
-                ends.append(end.device)
-            elif end.prisma_service_connection and inv.prisma:
-                ends.append("prisma-access")
-            elif end.external:
-                ends.append("internet")
-            elif end.aws_account:
-                acct = inv.account(end.aws_account)
-                ends.append(f"aws-{acct.account_id}" if acct else None)
-            else:
-                ends.append(None)
+        ends = [end_node(link.a), end_node(link.b)]
         if all(ends):
             links.append({"a": ends[0], "b": ends[1], "label": link.name, "kind": "tunnel",
                           "a_if": link.a.interface or "", "b_if": link.b.interface or ""})
+    clock = time.time() if now is None else now
+    for node in nodes:
+        info = inv.learned.get(node["id"]) if node.get("devices") == [node["id"]] else None
+        if info:
+            node["learned"] = {"state": str(info.get("state", "")),
+                               "age_seconds": max(0, int(clock - float(info.get("last_confirmed") or clock))),
+                               "sources": [str(x) for x in info.get("sources", [])]}
     known = {n["id"] for n in nodes}
+    pairs = {frozenset((lk["a"], lk["b"])) for lk in links}
+    # The topology store keeps interface names lower-cased so both sides of a link join; draw the device's own spelling,
+    # from the address cache or the link's name (which the crawl writes with the device's text), else the stored name.
+    spelled: dict[tuple[str, str], str] = {}
+    for hit in (inv.discovered or {}).values():
+        ifname = str(hit.get("interface") or "")
+        if ifname and hit.get("device"):
+            spelled.setdefault((str(hit["device"]), canonical_interface(ifname)), ifname)
+
+    def own_spelling(end: Any, label: str) -> str:
+        stored = end.interface or ""
+        if not stored:
+            return ""
+        want = canonical_interface(stored)
+        found = spelled.get((str(end.device), want)) if end.device else None
+        return found or next((t for t in label.split() if canonical_interface(t) == want), stored)
+
+    for lk in _stored_links(inv, state):
+        ends = [end_node(lk.a), end_node(lk.b)]
+        if not all(ends) or not all(e in known for e in ends) or ends[0] == ends[1] or frozenset(ends) in pairs:
+            continue
+        pairs.add(frozenset(ends))
+        age = max(0, int(clock - lk.last_confirmed))
+        ttl = inv.topology.ttl_fresh if inv.topology else 0
+        stale = lk.absent_since is not None or age > ttl
+        links.append({"a": ends[0], "b": ends[1], "label": lk.name, "kind": lk.origin, "a_if": own_spelling(lk.a, lk.name),
+                      "b_if": own_spelling(lk.b, lk.name), "age_seconds": age, "state": "stale" if stale else "fresh",
+                      "sources": sorted({p.source for p in lk.provenance})})
     links = [lk for lk in links if lk["a"] in known and lk["b"] in known]
     return {"title": f"Inventory {inv.path.name}", "size": [x + 300, max_bottom + 60], "groups": groups,
             "nodes": nodes, "links": links}
+
+
+def _stored_links(inv: Inventory, state: Any) -> list[Any]:
+    """Learned and inferred links from the topology store; none unless the inventory's `topology:` policy uses them."""
+    policy = inv.topology
+    if state is None:
+        if policy is None or not policy.use_learned:
+            return []
+        from norn.discovery.store import TopologyStore
+        state = TopologyStore(inv).load()
+    return [lk for lk in state.links if lk.origin in ("learned", "inferred")]

@@ -1,0 +1,95 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: norn-central
+spec:
+  replicas: 1             # one replica only: SQLite and in-memory run state (spec section 14)
+  strategy:
+    type: Recreate        # the ReadWriteOnce volume and SQLite must never be open in two pods at once
+  selector:
+    matchLabels: {app: norn-central}
+  template:
+    metadata:
+      labels: {app: norn-central}
+    spec:
+      serviceAccountName: norn-central
+      automountServiceAccountToken: false   # nothing here calls the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001   # lets the container read the Secret mounts (defaultMode 0440) without being root
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: norn-central
+          image: norn-central:0.0.0-placeholder
+          args: ["serve", "-c", "/etc/norn-central/central.yaml"]
+          env:
+            - {name: NORN_AUDIT_STDOUT, value: "1"}
+            - {name: NORN_AUDIT_LOG, value: /var/lib/norn-central/audit/audit.log}
+            - {name: AWS_REGION, value: us-east-1}
+          envFrom:
+            - secretRef: {name: norn-device-credentials}
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          # exec probes: Norn Central listens on loopback, which the kubelet cannot reach over HTTP.
+          readinessProbe:
+            exec:
+              command: [python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/healthz', timeout=3)"]
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: [python, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/healthz', timeout=3)"]
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 250m, memory: 512Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/norn-central}
+            - {name: central-config, mountPath: /etc/norn-central, readOnly: true}
+            - {name: inventory, mountPath: /etc/norn, readOnly: true}
+            - {name: tmp, mountPath: /tmp}   # the root filesystem is read-only; /tmp is the only scratch space
+        # The sidecar is the only way in from outside the pod (C3). The local-auth component removes it.
+        - name: oauth2-proxy
+          # quay.io/oauth2-proxy/oauth2-proxy:v7.7.1 @sha256:<digest>  (pin by digest; placeholder)
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          args: ["--config=/etc/oauth2-proxy/oauth2-proxy.cfg"]
+          ports:
+            - {name: http, containerPort: 4180}
+          securityContext:
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          readinessProbe:
+            httpGet: {path: /ping, port: 4180}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /ping, port: 4180}
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          volumeMounts:
+            - {name: proxy-config, mountPath: /etc/oauth2-proxy, readOnly: true}
+            - {name: proxy-secrets, mountPath: /secrets, readOnly: true}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: norn-central-data}
+        - name: central-config
+          configMap: {name: norn-central-config}
+        - name: inventory
+          configMap: {name: norn-inventory}
+        - name: proxy-config
+          configMap: {name: oauth2-proxy-config}
+        - name: proxy-secrets
+          secret: {secretName: oauth2-proxy-secrets, defaultMode: 0440}
+        - name: tmp
+          emptyDir: {}

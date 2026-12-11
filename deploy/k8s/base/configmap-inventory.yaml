@@ -1,0 +1,31 @@
+# Sample only: replace with your real inventory (format: inventory.example.yaml at the repo root). It must pass
+# `norn -i inventory.yaml inventory validate` before it goes in here. Names of credential variables only, never values.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: norn-inventory
+data:
+  inventory.yaml: |
+    devices:
+      - name: core-rtr1
+        platform: cisco_iosxe
+        host: 192.0.2.1
+      - name: fw-edge-1
+        platform: panos
+        host: 192.0.2.10
+        via: direct
+    networks:
+      - prefix: 192.0.2.0/24
+        gateway: core-rtr1
+    aws:
+      regions: [us-east-1]
+      base_account_id: "111111111111"        # the account the pod's hub role lives in
+      accounts:
+        - name: network
+          account_id: "222222222222"
+          role_arn: arn:aws:iam::222222222222:role/NornReadOnly
+          external_id_env: NORN_AWS_EXTERNAL_ID
+        - name: prod
+          account_id: "333333333333"
+          role_arn: arn:aws:iam::333333333333:role/NornReadOnly
+          external_id_env: NORN_AWS_EXTERNAL_ID

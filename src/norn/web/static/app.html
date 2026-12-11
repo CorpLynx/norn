@@ -27,7 +27,7 @@
 /* ===== 2. layout ===== */
 *{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden}
 body{font:13px/1.4 var(--ui);font-variant-numeric:tabular-nums;color:var(--text);background:var(--bg);
-display:grid;grid-template-rows:auto auto minmax(0,1fr) var(--bh,264px);grid-template-columns:var(--lw,288px) minmax(0,1fr) var(--rw,400px);
+display:grid;grid-template-rows:auto auto minmax(0,1fr) var(--bh,clamp(180px,30vh,264px));grid-template-columns:var(--lw,288px) minmax(0,1fr) var(--rw,400px);
 grid-template-areas:"top top top" "verd verd verd" "left ws insp" "left sim insp"}
 /* the inspector starts hidden (body.noinsp) and opens when a device or a step is clicked; its column collapses to 0 */
 body.noinsp{grid-template-columns:var(--lw,288px) minmax(0,1fr) 0}body.noinsp #insp,body.noinsp #split-r{display:none}
@@ -62,7 +62,7 @@ h1,h2,h3{margin:0}
 .flowbar>label:first-child{border-left:0;border-radius:7px 0 0 7px}.flowbar>label:last-child{border-radius:0 7px 7px 0}
 .flowbar label:hover{background:var(--soft)}.flowbar label:focus-within{background:var(--raised);box-shadow:inset 0 0 0 2px var(--focus);color:var(--text)}
 #form input,#form select{background:transparent;border:0;border-radius:0;padding:0;margin:0;color:var(--text);font:13px/1.35 var(--mono);width:116px;max-width:100%;outline-color:transparent}
-#form input::placeholder{color:var(--muted);opacity:.7}#form input.sm{width:58px}#form select{width:auto;cursor:pointer}
+#form input::placeholder{color:var(--muted);opacity:.7}#form input.sm{width:58px}#form input.md{width:68px}#form select{width:auto;cursor:pointer}
 #form label.chk{flex-direction:row;align-items:center;gap:6px;padding:0 2px;border:0;color:var(--text);font-size:12px;white-space:nowrap;cursor:pointer}
 #form label.chk input{width:auto;accent-color:var(--accent-bg);outline-color:var(--focus)}
 #form input[aria-invalid=true]{color:var(--t-block);text-decoration:underline wavy var(--t-block)}
@@ -88,6 +88,9 @@ h1,h2,h3{margin:0}
 #verdict .vt .vi{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--vf);color:var(--vc);font-size:13px;font-weight:800;flex:none}
 #verdict .vm{display:flex;flex-wrap:wrap;align-items:center;gap:2px 22px;min-width:280px;flex:1 1 0;padding:7px 14px;line-height:1.45;animation:fadein var(--slow) ease-out both}
 #verdict .vm span{overflow-wrap:anywhere}#verdict .vm b{color:var(--muted);font-weight:500;margin-right:6px}
+/* a symmetric return path is a one-line fact: its detail is clipped (full text on hover); the button always stays visible */
+#verdict .vm .retl{display:inline-flex;align-items:baseline;gap:0 5px;max-width:100%;min-width:0}#verdict .vm .retl>*{flex:none}
+#verdict .vm .retl .why{flex:0 1 auto;min-width:0}#verdict .vm .retl .why.clip{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #verdict .lnk{background:none;border:0;padding:0;color:var(--accent);text-decoration:underline;text-underline-offset:2px;font-weight:600}
 #verdict.V-REACHABLE{--vc:var(--b-pass)}#verdict.V-BLOCKED{--vc:var(--b-block)}#verdict.V-EXITED{--vc:var(--b-info)}#verdict.V-INCOMPLETE{--vc:var(--b-warn);--vf:var(--fg-warn)}
 #vstrip{display:flex;flex-wrap:wrap;align-items:center;align-content:center;gap:3px;padding:7px 14px;flex:0 1 auto;max-width:min(100%,470px)}
@@ -107,7 +110,15 @@ h1,h2,h3{margin:0}
 .sec{padding:12px 14px;border-bottom:1px solid var(--line)}
 .sec h2{margin:0 0 8px;font-size:12px;font-weight:600;color:var(--muted)}
 #top{box-shadow:inset 0 2px 0 var(--accent-bg)}
+/* Norn Central (only when the bootstrap has `central`): nav row, user, share/map. Interface blue only, never a verdict colour. */
+#cen{order:-1;flex-basis:100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;font-size:12.5px}#cen[hidden]{display:none}
+#cen nav{display:flex;flex-wrap:wrap;gap:4px 14px}#cen a{color:var(--accent);text-decoration:none}#cen a:hover{text-decoration:underline}
+#cen .cgap{flex:1}#cen label.cdev{display:flex;align-items:center;gap:6px;color:var(--muted)}#cen select{font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:1px 4px}
+.sharedmk{font-size:10.5px;padding:0 6px;border:1px solid var(--accent);border-radius:99px;color:var(--accent);background:var(--tint)}
+#csec[hidden]{display:none}#csec .row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-top:6px;font-size:12px}#csec label{display:flex;align-items:center;gap:5px}#csec input{accent-color:var(--accent-bg)}
+#csec button{border:1px solid var(--accent);background:none;color:var(--accent);border-radius:5px;padding:2px 10px}#csec button:hover{background:var(--tint)}
 .lab{font-size:12px;color:var(--muted);line-height:1.45}.lab b{color:var(--text)}
+#labinfo{overflow-wrap:anywhere}#labinfo .path{font:11px/1.4 var(--mono);margin:1px 0 6px}
 #labsec h2{margin:0}#labtoggle{display:flex;align-items:center;gap:6px;width:100%;background:none;border:0;padding:2px 0;text-align:left;font:inherit;font-size:12px;font-weight:600;color:var(--muted)}
 #labtoggle:hover{color:var(--accent)}#labtoggle .ch{font-size:10px;width:1em;flex:none}#labinfo{margin-top:8px}#labinfo[hidden]{display:none}
 #presetsec{padding-left:0;padding-right:0}#presetsec h2{padding:0 14px;margin:0}
@@ -150,6 +161,7 @@ h1,h2,h3{margin:0}
 #findres[hidden]{display:none}#findres li{padding:6px 8px;border-radius:var(--r1);cursor:pointer;line-height:1.3}
 #findres li[aria-selected=true],#findres li:hover{background:var(--sel)}#findres .why{display:block;font:11px var(--mono);color:var(--muted);overflow-wrap:anywhere}
 #findres .none{color:var(--muted);cursor:default}#findres .none:hover{background:none}
+.group.found rect{stroke:#2f5bd8;stroke-width:3.6;animation:gfound .5s var(--ease) 3}@keyframes gfound{50%{stroke-width:6}}
 .node.found .tile{stroke:#2f5bd8;stroke-width:2.6}.node.found .ping{animation:ping .7s var(--ease) 2}
 .tab,#tools button{background:none;border:0;border-radius:7px;padding:4px 12px;font-weight:600;color:var(--muted);min-width:30px;transition:background var(--fast),color var(--fast)}
 .tab:hover,#tools button:hover{color:var(--accent);background:var(--sel)}
@@ -178,8 +190,19 @@ h1,h2,h3{margin:0}
 .node .sub{font:10.5px var(--ui);fill:#56605c;paint-order:stroke;stroke:var(--sheet);stroke-width:4px;stroke-linejoin:round}
 .node.dim{opacity:.42;filter:grayscale(1)}
 .node.probe .ring{display:block!important;color:#2f5bd8;stroke-dasharray:6 5;animation:probering 1s linear infinite}@keyframes probering{to{stroke-dashoffset:-22}}.link{transition:opacity var(--slow)}.link.dim{opacity:.3}
-.link line{stroke:#87928c;stroke-width:1.8}.link.tunnel line{stroke-dasharray:7 5}
-.link.attachment line{stroke:#a3ada8;stroke-width:3.4}
+.link line,.link path{stroke:#87928c;stroke-width:1.8;fill:none}.link.tunnel line,.link.tunnel path{stroke-dasharray:7 5}
+.link.attachment line,.link.attachment path{stroke:#a3ada8;stroke-width:3.4}
+/* learned data (autodiscovery): learned link = solid accent, inferred = dashed muted, stale = dimmed; the badge marks a learned device.
+   A stale badge dims its rect and text, not the group: the zoom rule `#stage[data-lod] .lod-mid{opacity:1}` outranks any class rule on it. */
+.link.learned line,.link.learned path{stroke:var(--accent);stroke-width:2.2}
+.link.inferred line,.link.inferred path{stroke:#87928c;stroke-dasharray:3 6}
+.link.vpn line,.link.vpn path{stroke-dasharray:7 5}
+.link.peering line,.link.peering path{stroke:#6f86b3}
+.link.down line,.link.down path{opacity:.6}
+.link.stale line,.link.stale path{opacity:.45}.node.stale .tile{stroke-dasharray:4 3}.node.stale .badge rect,.node.stale .badge text{opacity:.55}
+.node .badge rect{fill:var(--accent-bg);stroke:var(--sheet);stroke-width:1.5}.node .badge text{font:700 8.5px var(--ui);fill:var(--on-accent);letter-spacing:.02em}
+.legend span[hidden]{display:none}.legend .sw{display:inline-block;width:22px;height:0;border-top:2px solid #87928c}
+.legend .sw.learned{border-top-color:var(--accent)}.legend .sw.inferred{border-top-style:dashed}.legend .sw.stale{opacity:.45}
 .iflbl{font:10px var(--mono);fill:#3c4541;paint-order:stroke;stroke:var(--sheet);stroke-width:4px}
 .ifip{font:9.5px var(--mono);fill:#2f5bd8;paint-order:stroke;stroke:var(--sheet);stroke-width:4px}
 /* level of detail, from the zoom scale (apply() sets #stage[data-lod] and --z): far = device names only, kept readable by
@@ -192,7 +215,11 @@ h1,h2,h3{margin:0}
 /* the live AWS map: box titles grow as the map shrinks so accounts and VPCs stay readable from far away; subnet titles,
    host names and the box meta lines wait for a closer zoom. A host's name fades while far (its box and the gateways stay). */
 .glbl{font:600 12px var(--ui)}.gmeta{font:11px var(--mono);fill:#56605c}
-.glbl.k-aws{font-size:min(46px,max(14px,calc(13px / var(--z,1))))}.glbl.k-vpc{font-size:min(30px,max(12px,calc(10px / var(--z,1))))}
+/* Box titles sit above the links (their own layer) on a halo of the box's fill, so a line never runs through the text.
+   Every title grows as the map shrinks, but never past the width of its box (--fmax, set per title by renderTopology). */
+.glbl,.gmeta{paint-order:stroke;stroke-width:5px;stroke-linejoin:round}
+.glbl.k-aws{font-size:min(var(--fmax,46px),46px,max(14px,calc(13px / var(--z,1))))}.glbl.k-vpc{font-size:min(var(--fmax,30px),30px,max(12px,calc(10px / var(--z,1))))}
+.glbl.k-x{font-size:min(var(--fmax,22px),22px,max(12px,calc(9px / var(--z,1))))}
 .glbl.k-subnet{font-size:12px}
 .k-subnet-t,.node.minor .lbl{transition:opacity var(--med)}
 #stage[data-lod=far] .k-subnet-t,#stage[data-lod=far] .node.minor .lbl,#stage[data-lod=far] .node.minor .sub{opacity:0}
@@ -312,15 +339,15 @@ body.resizing #stage{transition:none}
   <span id="mode" class="mode"></span>
   <form id="form" aria-label="Trace a flow" novalidate>
     <div class="flowbar">
-      <label>Source<input id="f-src" placeholder="10.1.10.25" spellcheck="false" autocomplete="off" aria-describedby="ferrs"></label>
+      <label>Source<input id="f-src" placeholder="IP address" spellcheck="false" autocomplete="off" aria-describedby="ferrs"></label>
       <button type="button" class="to" id="swap" aria-label="Swap source and destination" title="Swap source and destination"><span class="arr" aria-hidden="true">→</span><span class="sw" aria-hidden="true">⇄</span></button>
-      <label>Destination<input id="f-dst" placeholder="10.20.1.50" spellcheck="false" autocomplete="off" aria-describedby="ferrs"></label>
+      <label>Destination<input id="f-dst" placeholder="IP address" spellcheck="false" autocomplete="off" aria-describedby="ferrs"></label>
       <label>Protocol<select id="f-proto"><option>tcp</option><option>udp</option><option>icmp</option></select></label>
-      <label>Port<input id="f-port" class="sm" placeholder="443" inputmode="numeric" autocomplete="off" aria-describedby="ferrs"></label>
+      <label>Port<input id="f-port" class="sm" placeholder="1-65535" inputmode="numeric" autocomplete="off" aria-describedby="ferrs"></label>
     </div>
     <div class="flowbar opt">
-      <label>App-ID<input id="f-app" class="sm" placeholder="ssl" spellcheck="false" autocomplete="off" aria-describedby="ferrs"></label>
-      <label>User<input id="f-user" class="sm" placeholder="alice" spellcheck="false" autocomplete="off" aria-describedby="ferrs"></label>
+      <label>App-ID<input id="f-app" class="md" placeholder="optional" spellcheck="false" autocomplete="off" aria-describedby="ferrs"></label>
+      <label>User<input id="f-user" class="md" placeholder="optional" spellcheck="false" autocomplete="off" aria-describedby="ferrs"></label>
       <label>Start at<select id="f-start"><option value="">auto</option></select></label>
     </div>
     <label class="chk" title="Also trace the way back (destination to source) and compare the two paths. Doubles the read-only queries."><input type="checkbox" id="f-return" aria-label="Include return path"> Include return path</label>
@@ -328,6 +355,7 @@ body.resizing #stage{transition:none}
     <button id="cancel" class="cancelbtn" type="button" hidden title="Cancel the running trace (Esc in the busy overlay)">Cancel</button>
     <ul id="ferrs" aria-live="polite"></ul>
   </form>
+  <div id="cen" hidden></div>
   <span class="sp"></span><span id="ver"></span><button type="button" id="helpbtn" aria-haspopup="dialog" aria-controls="help" aria-label="Legend and keyboard shortcuts" title="Legend and keyboard shortcuts (?)">?</button>
 </header>
 
@@ -336,16 +364,19 @@ body.resizing #stage{transition:none}
 <aside id="left" aria-label="Scenarios, history and legend">
   <div class="sec" id="labsec"><h2><button type="button" id="labtoggle" aria-expanded="true" aria-controls="labinfo"><span class="ch" aria-hidden="true">▾</span><span id="labtitle">About this lab</span></button></h2><div class="lab" id="labinfo"></div></div>
   <div class="sec" id="presetsec"><h2><button type="button" id="presettoggle" aria-expanded="true" aria-controls="presetbody"><span class="ch" aria-hidden="true">▾</span>Scenarios <span class="count" id="presetcount"></span></button></h2><div id="presetbody"><div id="pfilter" role="group" aria-label="Show scenarios by expected outcome"></div><div id="presets" role="group" aria-label="Scenarios"></div></div></div>
+  <div class="sec" id="csec" hidden><h2>Team</h2>
+    <div class="row"><label><input type="checkbox" id="c-share"> Share with team</label></div>
+    <div class="row"><button type="button" id="c-map" title="Download this trace's path map as a standalone HTML file">Path map</button><label id="c-evl" hidden><input type="checkbox" id="c-ev"> include evidence</label></div></div>
   <div class="sec"><h2>History</h2><div id="history"><div class="empty" style="padding:0">No traces yet.</div></div></div>
 </aside>
 
 <main id="ws" tabindex="-1" aria-label="Topology" aria-busy="false">
   <h2 class="sr">Topology and path map</h2>
   <div id="tabs" role="group" aria-label="View"><button class="tab" data-view="topo" aria-pressed="true">Topology</button><button class="tab" data-view="pm" aria-pressed="false">Path map</button></div>
-  <div id="canvasbar"><div id="findbox" role="search"><input id="find" type="search" placeholder="Find device or IP" aria-label="Find a device by name or IP address" autocomplete="off" spellcheck="false" aria-controls="findres" aria-expanded="false" title="Find a device (/)"><ul id="findres" role="listbox" aria-label="Matching devices" hidden></ul></div>
+  <div id="canvasbar"><div id="findbox" role="search"><input id="find" type="search" placeholder="Find device, VPC, subnet or IP" aria-label="Find a device, VPC or subnet by name or IP address" autocomplete="off" spellcheck="false" aria-controls="findres" aria-expanded="false" title="Find a device (/)"><ul id="findres" role="listbox" aria-label="Matches" hidden></ul></div>
   <div id="tools" role="group" aria-label="Canvas zoom"><button id="zin" aria-label="Zoom in" title="Zoom in (+)">+</button><button id="zout" aria-label="Zoom out" title="Zoom out (-)">−</button><button id="fit" title="Fit whole topology to the view (F)">Fit</button><button id="focus" title="Zoom to the traced path (Z)">Path</button></div></div>
   <div id="canvas"><div id="stage"><div class="empty">Loading topology…</div></div></div>
-  <div id="hint">Drag to pan, scroll to zoom (Ctrl/⌘+scroll on a stacked layout); zoom in for interfaces and addresses. <kbd>F</kbd> fits, <kbd>?</kbd> shows all keys.</div>
+  <div id="hint">Drag to pan, <span id="hintzoom">scroll</span> to zoom; zoom in for interfaces and addresses. <kbd>F</kbd> fits, <kbd>?</kbd> shows all keys.</div>
   <div id="pmview" class="pmbox"><div class="empty">Run a trace to see its path map.</div></div>
   <div id="busy" role="group" tabindex="-1" aria-label="Trace running"><div class="bx"><div class="brow"><div class="spin" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div><span id="busytxt" role="status" aria-live="polite">Tracing…</span></div>
     <button id="cancel2" class="cancelbtn" type="button" title="Cancel the running trace (Esc)">Cancel trace (Esc)</button>
@@ -382,6 +413,8 @@ body.resizing #stage{transition:none}
     <span><i class="g" style="color:var(--t-pass)" aria-hidden="true">✓</i>pass</span><span><i class="g" style="color:var(--t-block)" aria-hidden="true">✕</i>block</span>
     <span><i class="g" style="color:var(--t-warn)" aria-hidden="true">!</i>warn</span><span><i class="g" style="color:var(--t-unk)" aria-hidden="true">?</i>unknown (unverified)</span>
     <span><i class="g" style="color:var(--t-info)" aria-hidden="true">i</i>lookup / info</span>
+    <span id="lg-learned" hidden><i class="sw learned" aria-hidden="true"></i>learned link</span><span id="lg-inferred" hidden><i class="sw inferred" aria-hidden="true"></i>inferred link (never used to trace)</span>
+    <span id="lg-stale" hidden><i class="sw learned stale" aria-hidden="true"></i>stale (not confirmed recently)</span><span id="lg-badge" hidden><i class="g" style="color:var(--accent)" aria-hidden="true">L</i>learned device</span>
     <div class="lab" style="margin-top:6px">Blue marks what you can act on and neutral lookups; green, red, amber and violet are verdicts. Dotted teal line, opposite direction = return path (only with “Include return path”). Dashed grey link = tunnel (IPsec / GlobalProtect / service connection). Heavy grey link = TGW attachment. Unknown or warn hops are never shown as success.</div>
   </div>
   <h3>Keys</h3>
@@ -411,7 +444,11 @@ const FLOW_N = 6, FLOW_V = 0.14, FLOW_REVEAL = 600; // packets per edge, px per 
 const SEV = {BLOCK:4, UNKNOWN:3, WARN:2, PASS:1, INFO:0};
 const GLYPH = {PASS:"✓", BLOCK:"✕", WARN:"!", UNKNOWN:"?", INFO:"i"};
 const OGLYPH = {REACHABLE:"✓", BLOCKED:"✕", EXITED:"↗", INCOMPLETE:"?"};
-const S = {boot:null, topo:null, nodes:{}, links:{}, entry:null, steps:[], k:-1, playing:false, timer:null, anim:null, running:false,
+// The one state object. boot: the /api/bootstrap answer (topology, presets, devices, central); topo/nodes/links: the topology
+// and its nodes and links by id; entry: the trace being shown (a history entry from the server); steps: that entry's playback
+// steps (see loadEntry); k: the current step (-1 before one is picked); ft: animation clock in ms; hn: hop index -> node id
+// for both directions; live: progress of a trace still running; runId: that trace's id (what cancel sends).
+const S = {boot:null, topo:null, nodes:{}, links:{}, bend:{}, entry:null, steps:[], k:-1, playing:false, timer:null, anim:null, running:false,
            sel:null, tab:"hop", view:"topo", scale:1, tx:0, ty:0, console:{}, ft:0, born:{f:{}, r:{}}, fl:null, frozen:false, rv:null, touched:new Set(), hn:{}};
 const PKT_RET = {PASS:"#0b7285", WARN:"#d9971c", UNKNOWN:"#6d3fc0", BLOCK:"#c62828", INFO:"#2f5bd8"};   // return stream colours (teal family)
 const RET_OFF = 6;   // px: with a return trace the two streams are drawn side by side, each on the right of its own direction
@@ -435,12 +472,21 @@ function explain(status, msg){
   if (status === 421 || status === 403) return "The server refused this page's Host/Origin. Open the exact 127.0.0.1 address printed by `norn serve`.";
   return msg || `HTTP ${status}`;
 }
+// Norn Central: S.boot.central switches on the extra UI. The demo user lives only in this variable and the URL hash (#as=), never in storage.
+const DEV = {user: null};
+const CEN = () => S.boot && S.boot.central;
+const can = perm => !CEN() || (CEN().permissions || []).includes(perm);
+const hdrs = () => ({"X-Norn-Client": "1", ...(DEV.user ? {"X-Norn-Dev-User": DEV.user} : {})});
 async function api(path, body){
   let r;
-  try { r = await fetch(path, {method: body ? "POST" : "GET", credentials: "same-origin", headers: {"X-Norn-Client": "1", ...(body ? {"Content-Type":"application/json"} : {})},
+  try { r = await fetch(path, {method: body ? "POST" : "GET", credentials: "same-origin", headers: {...hdrs(), ...(body ? {"Content-Type":"application/json"} : {})},
                                body: body ? JSON.stringify(body) : undefined}); }
   catch (e) { throw new ApiError("Cannot reach the Norn server. Is `norn serve` still running? Restart it and reload this page.", 0); }
   const data = await r.json().catch(() => ({error: `HTTP ${r.status}`}));
+  if (r.status === 401 && CEN() && CEN().auth === "local") {   // Central local sign-in: the session ended, so sign in again and come back here
+    location.assign("/login?next=" + encodeURIComponent(location.pathname + location.hash));
+    await new Promise(() => {});
+  }
   if (!r.ok) throw new ApiError(explain(r.status, data.error), r.status);
   return data;
 }
@@ -452,53 +498,115 @@ function depth(g){ let d = 0, p = g.parent; const by = Object.fromEntries(S.topo
 // Container tints (fill, stroke, label) are soft and conventional: they locate a node, they never signal status.
 // Status on the canvas is always the saturated ring, segment and packet colours.
 const GSTYLE = {prisma:["#fff6ec","#eaa567","#8f4f12"], site:["#f1f5fc","#9fb2d3","#33466b"], aws:["#fffaf0","#ecb467","#855309"],
-                account:["#fffdf8","#e0b77d","#7d541b"], vpc:["#f0f8f1","#86be8d","#2c6537"], subnet:["#fbfdfb","#aebfb2","#3d5143"]};
+                account:["#fffdf8","#e0b77d","#7d541b"], vpc:["#f0f8f1","#86be8d","#2c6537"], subnet:["#fbfdfb","#aebfb2","#3d5143"],
+                region:["#f6f7fa","#b6bfcf","#46526b"]};
 function linkKey(a, b){ return a < b ? `${a}|${b}` : `${b}|${a}`; }
+// ---- links that would cross a device. A straight line between two devices that runs over a third reads as a path
+// through that device. Such a link, and any trace segment between the same two devices, is drawn as a gentle curve that
+// keeps CLEAR px from every other device. Only the drawing changes; the curve is the same in both directions.
+const CLEAR = 40;   // map px from a device's centre (its tile is 58 px wide)
+function qpt(a, c, b, t){ const u = 1 - t; return [u * u * a[0] + 2 * u * t * c[0] + t * t * b[0], u * u * a[1] + 2 * u * t * c[1] + t * t * b[1]]; }
+function segDist(px, py, a, b){ const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy || 1, t = Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / l2));
+  return Math.hypot(px - a[0] - t * dx, py - a[1] - t * dy); }
+function bendOf(ida, idb){   // the control point of the curve between two nodes, or null for a straight line
+  const key = linkKey(ida, idb); if (key in S.bend) return S.bend[key];
+  const [p, q] = ida < idb ? [S.nodes[ida], S.nodes[idb]] : [S.nodes[idb], S.nodes[ida]];
+  let out = null;
+  if (p && q && p !== q) {
+    const A = [p.x, p.y], B = [q.x, q.y], m = 160;
+    const near = S.topo.nodes.filter(n => n !== p && n !== q && n.x > Math.min(A[0], B[0]) - m && n.x < Math.max(A[0], B[0]) + m && n.y > Math.min(A[1], B[1]) - m && n.y < Math.max(A[1], B[1]) + m);
+    const line = c => c ? Array.from({length: 17}, (_, i) => qpt(A, c, B, i / 16)) : [A, B];
+    const hit = c => { const pts = line(c); return near.find(n => pts.some((pt, i) => i && segDist(n.x, n.y, pts[i - 1], pt) < CLEAR)); };
+    const first = near.length && hit(null);
+    if (first) {
+      const len = Math.hypot(B[0] - A[0], B[1] - A[1]) || 1, nx = -(B[1] - A[1]) / len, ny = (B[0] - A[0]) / len, mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
+      const away = (first.x - mx) * nx + (first.y - my) * ny > 0 ? -1 : 1;   // bow away from the device in the way first
+      for (let k = 1; k <= 8 && !out; k++) for (const s of [away, -away]) { const c = [mx + nx * s * k * 36, my + ny * s * k * 36]; if (!hit(c)) { out = c; break; } }
+    }
+  }
+  return (S.bend[key] = out);
+}
+// a straight line or a quadratic curve as SVG markup (numbers only)
+const pathD = (a, b, c) => c ? `M${a[0]} ${a[1]}Q${c[0]} ${c[1]} ${b[0]} ${b[1]}` : `M${a[0]} ${a[1]}L${b[0]} ${b[1]}`;
+// group title: grows as the map shrinks (CSS), capped at the width of its box; a title too long for its box even at
+// the smallest size is shortened with "…" and keeps the whole text as a tooltip
+const GFONT = {aws: 14, vpc: 12, subnet: 12, x: 12};   // smallest title size per box kind, map px
+function groupTitle(g, kc, x, y, tc, fill){
+  const room = Math.max(40, g.w - 28), fit = Math.max(4, Math.floor(room / (GFONT[kc] * 0.6)));
+  const cut = g.label.length > fit;
+  let shown = cut ? g.label.slice(0, fit - 1) + "…" : g.label;
+  if (cut) {   // keep the part after the last " · " (the CIDR) whole and cut the name before it, if at least 4 characters of name fit
+    const i = g.label.lastIndexOf(" · "), tail = i < 0 ? "" : g.label.slice(i + 3), k = fit - 4 - tail.length;
+    if (i >= 0 && k >= 4) shown = g.label.slice(0, Math.min(k, i)) + "… · " + tail;
+  }
+  return `<text class="glbl k-${kc}${kc === "subnet" ? " k-subnet-t" : ""}" x="${x}" y="${y}" fill="${tc}" stroke="${fill}" style="--fmax:${(room / (shown.length * 0.6)).toFixed(1)}px">`
+    + (cut ? `<title>${esc(g.label)}</title>` : "") + `${esc(shown)}</text>`;
+}
 function renderTopology(){
   const T = S.topo, [W, H] = T.size, I = S.boot.icons;
   S.nodes = Object.fromEntries(T.nodes.map(n => [n.id, n]));
   S.links = Object.fromEntries(T.links.map(l => [linkKey(l.a, l.b), l]));
+  S.bend = {};
   let s = `<svg id="topo" xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="group" aria-label="Network topology">
   <defs><pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="1.2" cy="1.2" r="1.2" fill="#cfd6d2"/></pattern></defs>
   <rect width="${W}" height="${H}" fill="url(#grid)"/>`;
+  let titles = "";
   for (const g of [...T.groups].sort((a, b) => depth(a) - depth(b))) {
     const [f, st, tc] = GSTYLE[g.kind] || GSTYLE.site, dash = g.kind === "account" ? ' stroke-dasharray="8 5"' : "";
     const kc = ["aws", "vpc", "subnet"].includes(g.kind) ? g.kind : "x", big = kc === "aws" ? 1.5 : kc === "vpc" ? 1.15 : 1;
-    s += `<g class="group"><rect x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="${kc === "subnet" ? 10 : 14}" fill="${f}" stroke="${st}" stroke-width="1.2"${dash}/>
-      <text class="glbl k-${kc}${kc === "subnet" ? " k-subnet-t" : ""}" x="${g.x + 14}" y="${g.y + 22 * big}" fill="${tc}">${esc(g.label)}</text>`
-      + (g.meta ? `<text class="gmeta lod-mid" x="${g.x + 14}" y="${g.y + 22 * big + 16}">${esc(g.meta)}</text>` : "") + `</g>`;
+    s += `<g class="group"><rect data-g="${esc(g.id)}" x="${g.x}" y="${g.y}" width="${g.w}" height="${g.h}" rx="${kc === "subnet" ? 10 : 14}" fill="${f}" stroke="${st}" stroke-width="1.2"${dash}/></g>`;
+    titles += groupTitle(g, kc, g.x + 14, g.y + 22 * big, tc, f)
+      + (g.meta ? `<text class="gmeta lod-mid" x="${g.x + 14}" y="${g.y + 22 * big + 16}" stroke="${f}">${esc(g.meta)}</text>` : "");
   }
   let tags = "";
+  const placed = [];   // link-end label boxes so far: a label that would overlap one moves further along its link
+  const clash = (x, y, w, h) => placed.some(o => Math.abs(o.x - x) < (o.w + w) / 2 && Math.abs(o.y - y) < (o.h + h) / 2);
+  // each device's footprint: its tile and badge (from y-36) down to its model line (y+66), as wide as its widest line
+  const boxes = T.nodes.map(n => ({x: n.x, y: n.y + 15, w: Math.max(70, String(n.label || "").length * 7.2, String(n.sub || "").length * 6), h: 102}));
+  const onNode = (x, y, w, h) => boxes.some(o => Math.abs(o.x - x) < (o.w + w) / 2 && Math.abs(o.y - y) < (o.h + h) / 2);
   for (const l of T.links) {
     const a = S.nodes[l.a], b = S.nodes[l.b]; if (!a || !b) continue;
-    const dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, ux = dx / len, uy = dy / len;
-    s += `<g class="link ${esc(l.kind || "eth")}" data-l="${esc(linkKey(l.a, l.b))}"><line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/></g>`;
+    const A = [a.x, a.y], B = [b.x, b.y], dx = b.x - a.x, dy = b.y - a.y, len = Math.hypot(dx, dy) || 1, uy = dy / len;
+    const c = bendOf(l.a, l.b), along = t => c ? qpt(A, c, B, t) : [a.x + dx * t, a.y + dy * t];
+    s += `<g class="link ${esc(l.kind || "eth")}${l.state === "stale" ? " stale" : ""}${l.oper === "down" ? " down" : ""}" data-l="${esc(linkKey(l.a, l.b))}">` + (c ? `<path d="${pathD(A, B, c)}"/>` : `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}"/>`) + `</g>`;
     // Link labels go in a later layer (above the path overlay and the packet stream, below the devices), in a group that
     // dims with its link. Link-end labels: interface name above the line, its address (zoomed in) just below it. They sit
-    // far enough out that links converging on one device keep their labels apart, and a link leaving downwards clears
-    // the device's own name and model lines.
+    // far enough out that links converging on one device keep their labels apart (and step further out when two would
+    // still overlap), and a link leaving downwards clears the device's own name and model lines.
     tags += `<g class="link tags" data-l="${esc(linkKey(l.a, l.b))}">`;
-    const at = (n, dx, dy) => { let d = Math.min(88, len * 0.36); if (dy > 0.6) d = Math.max(d, Math.min(92, len * 0.5)); return [n.x + dx * d, n.y + dy * d]; };
-    for (const [n, dx, dy, name, ip] of [[a, ux, uy, l.a_if, l.a_ip], [b, -ux, -uy, l.b_if, l.b_ip]]) {
+    for (const [fromA, dy0, name, ip] of [[true, uy, l.a_if, l.a_ip], [false, -uy, l.b_if, l.b_ip]]) {
       if (!name) continue;
-      const [x, y] = at(n, dx, dy);
+      let d = Math.min(88, len * 0.36); if (dy0 > 0.6) d = Math.max(d, Math.min(92, len * 0.5));
+      const w = String(name).length * 6.2 + 8, h = ip ? 32 : 16;
+      let x, y;
+      for (let k = 0; k < 4; k++, d += 24) { const t = Math.min(0.48, d / len); [x, y] = along(fromA ? t : 1 - t); if (!clash(x, y, w, h)) break; }
+      placed.push({x, y, w, h});
       tags += `<text class="iflbl lod-mid" x="${x}" y="${y - 6}" text-anchor="middle">${esc(name)}</text>`;
       if (ip) tags += `<text class="ifip lod-near" x="${x}" y="${y + 12}" text-anchor="middle">${esc(ip)}</text>`;
     }
-    if (l.label) { const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, w = l.label.length * 5.9 + 14;
-      tags += `<g class="lnklbl lod-mid"><rect x="${mx - w / 2}" y="${my - 9}" width="${w}" height="18" rx="9"/><text x="${mx}" y="${my + 4}" text-anchor="middle">${esc(l.label)}</text></g>`; }
+    // The link's own label pill sits mid-link unless that lands on a device (tile, name and model lines) or another label:
+    // then it slides along the link to the nearest clear spot, keeping the middle if nowhere is clear.
+    if (l.label) { const w = l.label.length * 5.9 + 14, h = 18;
+      let mx, my;
+      for (const t of [0.5, 0.42, 0.58, 0.34, 0.66, 0.27, 0.73]) { [mx, my] = along(t); if (!clash(mx, my, w, h) && !onNode(mx, my, w, h)) break; [mx, my] = along(0.5); }
+      placed.push({x: mx, y: my, w, h});
+      tags += `<g class="lnklbl lod-mid"><rect x="${mx - w / 2}" y="${my - 9}" width="${w}" height="${h}" rx="9"/><text x="${mx}" y="${my + 4}" text-anchor="middle">${esc(l.label)}</text></g>`; }
     tags += `</g>`;
   }
-  s += `<g id="ov"></g><g id="flow" pointer-events="none"></g><g id="tags" pointer-events="none">${tags}</g>`;
+  s += `<g id="gtitles">${titles}</g><g id="ov"></g><g id="flow" pointer-events="none"></g><g id="tags" pointer-events="none">${tags}</g>`;
   for (const n of T.nodes) {
-    s += `<g class="node${n.minor ? " minor" : ""}" data-node="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(n.label)}${n.sub ? ", " + esc(n.sub) : ""}" transform="translate(${n.x},${n.y})"><title>${esc(n.full || n.label)} — ${esc(n.sub || "")}</title>
+    const ln = n.learned, badge = ln ? `<g class="badge lod-mid" transform="translate(4,-36)"><rect x="0" y="0" width="38" height="14" rx="7"/><text x="19" y="10" text-anchor="middle">learned</text></g>` : "";
+    s += `<g class="node${n.minor ? " minor" : ""}${ln && ln.state === "stale" ? " stale" : ""}" data-node="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(n.label)}${n.sub ? ", " + esc(n.sub) : ""}" transform="translate(${n.x},${n.y})"><title>${esc(n.full || n.label)} — ${esc(n.sub || "")}</title>
       <rect class="ping" x="-35" y="-35" width="70" height="70" rx="16"/><rect class="ring" x="-35" y="-35" width="70" height="70" rx="16" style="display:none"/>
       <rect class="tile" x="-29" y="-29" width="58" height="58" rx="13"/>
       <g transform="scale(.86)">${I[n.kind] || I.generic}</g>
       <text class="lbl" y="47" text-anchor="middle">${esc(n.label)}</text>
-      <text class="sub lod-mid" y="61" text-anchor="middle">${esc(n.sub || "")}</text><g class="mark"></g></g>`;
+      <text class="sub lod-mid" y="61" text-anchor="middle">${esc(n.sub || "")}</text>${badge}<g class="mark"></g></g>`;
   }
   s += `</svg>`;
+  const has = {learned: T.links.some(l => l.kind === "learned"), inferred: T.links.some(l => l.kind === "inferred"), badge: T.nodes.some(n => n.learned),
+    stale: T.links.some(l => l.state === "stale") || T.nodes.some(n => n.learned && n.learned.state === "stale")};
+  for (const k of Object.keys(has)) { const e = $("#lg-" + k); if (e) e.hidden = !has[k]; }
   $("#stage").innerHTML = s;
   fit(false);
 }
@@ -550,6 +658,9 @@ function bindCanvas(){
     if (n && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); selectNode(n.dataset.node); } });
 }
 bindCanvas();
+// the hint names the zoom gesture that works in this layout (the stacked page keeps plain scroll for itself)
+const hintZoom = () => { $("#hintzoom").textContent = STACKED.matches ? "Ctrl/⌘+scroll" : "scroll"; };
+STACKED.addEventListener("change", hintZoom); hintZoom();
 
 /* ===== E. verdict banner (result, where it stopped, reason, exit-code meaning) ===== */
 // INCOMPLETE (and anything unrecognised) is "unverified", never green. Exit codes mirror `norn trace run`.
@@ -580,8 +691,10 @@ function symmetryLine(t){
   const r = t.Return; if (!r) return "";
   const sy = r.Symmetry || {}, st = sy.status || "UNKNOWN", first = st === "ASYMMETRIC" || st === "SYMMETRIC" ? (sy.details || [])[0] || r.Reason || "" : r.Reason || (sy.details || [])[0] || "";
   const idx = (r.Hops || [])[0] ? r.Hops[0].index : null;
-  return `<span><b>Return path</b><span class="sym sym-${esc(st)}"><span aria-hidden="true">${esc(SYM_GLYPH[st] || "?")}</span> ${esc(st)}</span> ${esc(first)}`
-    + (idx != null ? ` <button type="button" class="lnk" data-gohop="${esc(idx)}">show return hops</button>` : "") + `</span>`;
+  // symmetric is the expected answer: one line, the detail clipped (whole text on hover). Anything else may wrap.
+  return `<span class="retl"><b>Return path</b><span class="sym sym-${esc(st)}"><span aria-hidden="true">${esc(SYM_GLYPH[st] || "?")}</span> ${esc(st)}</span>`
+    + (first ? `<span class="why${esc(st === "SYMMETRIC" ? " clip" : "")}" title="${esc(first)}">${esc(first)}</span>` : "")
+    + (idx != null ? `<button type="button" class="lnk" data-gohop="${esc(idx)}">show return hops</button>` : "") + `</span>`;
 }
 function verdictHtml(t, exitCode){
   const v = effectiveVerdict(t), stop = verdictStop(t), name = (VERDICT[t.Outcome] || t.Return) ? v.label : `Unverified (${t.Outcome})`;
@@ -590,7 +703,9 @@ function verdictHtml(t, exitCode){
     : `<span><b>Stopped at</b>no hops recorded</span>`;
   return `<span class="vt"><span class="vi" aria-hidden="true">${esc(v.icon)}</span>${esc(name)}</span><div class="vm">${where}`
     + (t.Cancelled ? `<span><b>Cancelled</b>by user; the hops shown are those found before it stopped</span>` : "")
-    + `<span><b>Reason</b>${esc(t.Reason)}</span>` + symmetryLine(t) + `<span><b>Exit code</b>${esc(code)}: ${esc(v.meaning)}</span>`
+    // a plain "Reachable" already says what exit code 0 means; every other outcome spells it out
+    + `<span><b>Reason</b>${esc(t.Reason)}</span>` + symmetryLine(t)
+    + (v.cls === "REACHABLE" && +code === 0 ? `<span title="${esc(v.meaning)}"><b>Exit code</b>0</span>` : `<span><b>Exit code</b>${esc(code)}: ${esc(v.meaning)}</span>`)
     + warnLink(t) + `</div>`;
 }
 // One tick per step, in path order: the shape of the whole result at a glance. Glyph + colour, and each tick jumps to its step.
@@ -623,7 +738,9 @@ document.addEventListener("click", e => { const b = e.target.closest("[data-warn
 function jumpToHop(idx){ const i = S.steps.findIndex(s => s.hop && String(s.hop.index) === String(idx)); if (i >= 0) pickStep(i); }
 // A step the user clicked (event row, verdict tick, "stopped at" link, path-map hop): open the inspector on the Hop tab if it
 // was hidden, then show the step. Playback, the step buttons, arrow keys and the scrubber never open it.
-function pickStep(i){ stop(); if (showInspector()) setTab("hop"); goto(i); }
+// Picking a step also drops a device clicked earlier, so the Device tab follows the hop again.
+function pickStep(i){ stop(); clearSel(); if (showInspector()) setTab("hop"); goto(i); }
+function clearSel(){ S.sel = null; $$("#topo .node.sel").forEach(n => n.classList.remove("sel")); }
 document.addEventListener("click", e => { const b = e.target.closest("[data-gohop]"); if (b) jumpToHop(b.dataset.gohop); });
 document.addEventListener("click", e => { const b = e.target.closest("[data-gostep]"); if (b) pickStep(+b.dataset.gostep); });
 
@@ -673,7 +790,7 @@ async function runFlow(body){
   finally { if (S.runId === id) S.runId = null; setRunning(false);
     // a scenario card started this run: give focus back to it (it was disabled while running), so arrow keys keep working
     const back = S.returnTo; S.returnTo = null; const a = document.activeElement;
-    if (back && back.isConnected && (!a || a === document.body || a.matches("#run, .cancelbtn"))) back.focus(); }
+    if (back && back.isConnected && (!a || a === document.body || a.matches("#run, .cancelbtn"))) back.focus({preventScroll: STACKED.matches}); }
 }
 // ---- live progress: while /api/trace is pending, poll /api/trace/progress and show each hop as the engine decides it,
 // in the hop list and as a ring on the topology. The final result (loadEntry) then replaces all of it.
@@ -695,7 +812,7 @@ function clearMarks(){
     n.querySelector(".ring").style.display = "none"; n.querySelector(".mark").innerHTML = ""; });
 }
 function liveStart(body){
-  S.live = {n: 1, ends: 0, probe: null, body};
+  S.live = {n: 1, ends: 0, probe: null, body}; hideHint();   // the hint would sit on the path the trace is about to draw
   clearMarks(); dimOffPath(false);
   $("#events").innerHTML = `<table aria-label="Hops found so far"><colgroup><col style="width:30px"><col style="width:36px"><col style="width:96px"><col style="width:150px"><col></colgroup>
     <tr><th><span class="sr">Details</span></th><th>#</th><th>Status</th><th>At</th><th>What happened</th></tr><tbody id="livebody">${liveSource(body.src)}</tbody>
@@ -784,10 +901,13 @@ $("#busy").addEventListener("keydown", e => { if (e.key === "Escape") { e.preven
 
 /* ===== G. trace loading ===== */
 function loadEntry(entry, opts = {}){
-  stop(); S.live = null; if (S.topo) clearMarks(); S.entry = entry;
+  stop(); S.live = null; if (S.topo) clearMarks(); S.entry = entry; hideHint();
   const t = entry.trace, ov = entry.overlay;
   const rov = entry.return_overlay, ret = t.Return;
   S.hn = {...ov.hop_nodes, ...(rov ? rov.hop_nodes : {})};   // hop numbers are unique across both directions
+  // One playback step per hop, in order: forward hops, then (with a return trace) the return hops. `pidx` is the hop's place
+  // on its direction's overlay path. A final step with no hop moves the packet onto the destination node when the trace
+  // reached it. Hop numbers are unique across both directions, so S.hn can hold them together.
   S.steps = t.Hops.map(h => ({hop: h, pidx: ov.step_index[String(h.index)] ?? 0, dir: "f"}));
   const lastIdx = S.steps.length ? S.steps[S.steps.length - 1].pidx : 0;
   if (ov.dest.reached && ov.path.length - 1 > lastIdx) S.steps.push({hop: null, pidx: ov.path.length - 1, final: true, dir: "f"});
@@ -801,12 +921,15 @@ function loadEntry(entry, opts = {}){
   renderEvents(); $("#pmview").innerHTML = entry.map_svg + (ret ? `<div class="pmnote">Path map: forward path only. The return path is on the topology and in the event list.</div>` : ""); bindPathMap($("#pmview")); fitPm($("#pmview"));
   $$("#presets .preset").forEach(p => { const on = p.dataset.id === entry.preset; p.classList.toggle("on", on); p.setAttribute("aria-pressed", String(on)); });
   syncPresetTab(); if (!S.labTouched) setLab(false);
-  location.hash = `trace=${entry.id}`;
+  location.hash = `trace=${entry.id}` + (DEV.user ? `&as=${encodeURIComponent(DEV.user)}` : ""); shareUi();
   dimOffPath(true);
   if (opts.fillForm) fillFromTrace(t);
   if (opts.step === "last") { goto(S.steps.length - 1, false); focusPath(); }
   else if (opts.step) { goto((+opts.step || 1) - 1, false); focusPath(); }
   else { goto(0, false); focusPath(); if (opts.autoplay !== false && !RM.matches) setTimeout(play, 350); }
+  // stacked layout: a trace started from the scenario list (at the bottom of the page) brings its result into view
+  const vr = $("#verdict").getBoundingClientRect();
+  if (STACKED.matches && (vr.top < 0 || vr.top > innerHeight - 80)) scrollTo({top: Math.max(0, vr.top + scrollY - 8), behavior: RM.matches ? "auto" : "smooth"});
 }
 function renderSummary(entry){
   const t = entry.trace, warn = (t.Warnings || []).map(w => `<li>${esc(w)}</li>`).join(""), ret = t.Return;
@@ -838,12 +961,16 @@ function statusUpTo(k, dir){
   return out;
 }
 function center(id){ const n = S.nodes[id]; return n ? [n.x, n.y] : null; }
-function edgeEnds(path, i, off){   // a -> b of edge i, moved `off` px to the right of its own direction
+// a -> b of edge i, plus its control point c when the edge bends round a device (bendOf), moved `off` px to the right of
+// its own direction
+function edgeEnds(path, i, off){
   const a = center(path[i]), b = center(path[i + 1]); if (!a || !b) return null;
-  if (!off) return [a, b];
-  const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / len * off, ny = (b[0] - a[0]) / len * off;
-  return [[a[0] + nx, a[1] + ny], [b[0] + nx, b[1] + ny]];
+  const c = bendOf(path[i], path[i + 1]);
+  if (!off) return c ? [a, b, c] : [a, b];
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / len * off, ny = (b[0] - a[0]) / len * off, sh = p => [p[0] + nx, p[1] + ny];
+  return c ? [sh(a), sh(b), sh(c)] : [sh(a), sh(b)];
 }
+const midOf = e => e[2] ? qpt(e[0], e[2], e[1], 0.5) : [(e[0][0] + e[1][0]) / 2, (e[0][1] + e[1][1]) / 2];
 function segLayer(path, upto, st, dir, off){
   let s = "";
   for (let i = 0; i < upto; i++) {
@@ -852,7 +979,7 @@ function segLayer(path, upto, st, dir, off){
     const age = S.ft - (S.born[dir][i] ?? -1e9), fresh = !RM.matches && age < FLOW_REVEAL;   // still being revealed: resume the draw where it is
     const anim = !fresh ? "" : dir === "r" || virt ? " fade" : " draw";
     s += pathSeg(e[0], e[1], `seg ${cls}${dir === "r" ? " ret" : ""}${virt}${RM.matches ? " rm" : " base"}${anim}`,
-      fresh ? ` pathLength="1" style="--rv:${Math.round(FLOW_REVEAL / speed())}ms;animation-delay:-${Math.round(Math.max(0, age) / speed())}ms"` : "");
+      fresh ? ` pathLength="1" style="--rv:${Math.round(FLOW_REVEAL / speed())}ms;animation-delay:-${Math.round(Math.max(0, age) / speed())}ms"` : "", e[2]);
   }
   return s;
 }
@@ -860,7 +987,8 @@ function segLayer(path, upto, st, dir, off){
 function dirLabel(path, upto, dir, off){
   if (upto < 1) return "";
   const e = edgeEnds(path, 0, off * 2.6); if (!e) return "";
-  return `<text class="retlbl ${dir}" x="${(e[0][0] + e[1][0]) / 2}" y="${(e[0][1] + e[1][1]) / 2}" text-anchor="middle">${dir === "r" ? "← return" : "forward →"}</text>`;
+  const [x, y] = midOf(e);
+  return `<text class="retlbl ${dir}" x="${x}" y="${y}" text-anchor="middle">${dir === "r" ? "← return" : "forward →"}</text>`;
 }
 function drawOverlay(k){
   const fo = S.entry.overlay, ro = S.entry.return_overlay, st0 = S.steps[k], inRet = dirOf(k) === "r";
@@ -871,7 +999,8 @@ function drawOverlay(k){
   const cur = inRet ? ro : fo, path = cur.path, upto = inRet ? upR : upF;
   const lastK = k === S.steps.length - 1, dest = cur.dest.node;
   if (lastK && dest && !cur.dest.reached && path.length) {
-    const a = center(path[Math.min(upto, path.length - 1)]), b = center(dest); if (a && b && dest !== path[upto]) s += pathSeg(a, b, "seg todo");
+    const from = path[Math.min(upto, path.length - 1)], a = center(from), b = center(dest);
+    if (a && b && dest !== path[upto]) s += pathSeg(a, b, "seg todo", "", bendOf(from, dest));
   }
   $("#ov").innerHTML = s;
   buildFlow(k, stF, stR, upF, upR, off);
@@ -889,7 +1018,7 @@ function drawOverlay(k){
   });
   const curN = nodeAtStep(k); if (curN && nodeEl(curN)) nodeEl(curN).classList.add("cur");
 }
-function pathSeg(a, b, cls, extra = ""){ return `<line class="${cls}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"${extra}/>`; }
+function pathSeg(a, b, cls, extra = "", c){ return c ? `<path class="${cls}" d="${pathD(a, b, c)}"${extra}/>` : `<line class="${cls}" x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}"${extra}/>`; }
 function svgEl(tag, attrs){ const e = document.createElementNS("http://www.w3.org/2000/svg", tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; }
 // Packet stream: FLOW_N staggered packets (glow + comet tail + head) per reached edge, coloured by the status of the hop the edge leaves.
 // Only numbers and fixed colours are written to the DOM here; no trace text.
@@ -901,14 +1030,18 @@ function buildFlow(k, stF, stR, upF, upR, off){
     const pal = dir === "r" ? PKT_RET : PKT_COLOR;
     for (let i = 0; i < upto; i++) {
       const ends = edgeEnds(path, i, off); if (!ends) continue;
-      const [a, b] = ends, len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, ux = (b[0] - a[0]) / len, uy = (b[1] - a[1]) / len, col = pal[st[path[i]]] || pal.PASS, ps = [];
-      for (let j = 0; j < FLOW_N; j++) {
+      const [a, b, c] = ends, col = pal[st[path[i]]] || pal.PASS, ps = [];
+      // length along the curve (a 16-piece polyline is close enough); the end direction is where a blocked stream piles up
+      let len = 0; if (c) for (let j = 1, q = a; j <= 16; j++) { const r = qpt(a, c, b, j / 16); len += Math.hypot(r[0] - q[0], r[1] - q[1]); q = r; }
+      len = len || Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const from = c || a, el = Math.hypot(b[0] - from[0], b[1] - from[1]) || 1, ux = (b[0] - from[0]) / el, uy = (b[1] - from[1]) / el;
+      for (let j = 0; j < FLOW_N; j++) {   // the tail points back along -x; updateFlow turns the packet to face its edge
         const p = svgEl("g", {opacity: 0});
-        p.append(svgEl("circle", {r: 9, fill: col, opacity: .16}), svgEl("line", {x1: -ux * 26, y1: -uy * 26, x2: 0, y2: 0, stroke: col, "stroke-width": 3.4, "stroke-linecap": "round", opacity: .42}),
+        p.append(svgEl("circle", {r: 9, fill: col, opacity: .16}), svgEl("line", {x1: -26, y1: 0, x2: 0, y2: 0, stroke: col, "stroke-width": 3.4, "stroke-linecap": "round", opacity: .42}),
           svgEl("circle", {r: 4.2, fill: col}), svgEl("circle", {r: 1.6, fill: "#fff", opacity: .9}));
         g.append(p); ps.push(p);
       }
-      E.push({a, b, len, ux, uy, ps, blk: bad && dir === cd && i === upto - 1, born: S.born[dir][i] ?? -1e9});
+      E.push({a, b, c, len, ux, uy, ang: Math.atan2(b[1] - a[1], b[0] - a[0]) * 180 / Math.PI, ps, blk: bad && dir === cd && i === upto - 1, born: S.born[dir][i] ?? -1e9});
     }
   };
   add(S.entry.overlay.path, upF, stF, "f");
@@ -931,7 +1064,11 @@ function updateFlow(){
       if (e.blk) { o = 1 - u * u; u = 1 - (1 - u) * (1 - u); }   // slow down and fade into the block node
       if (u > front) { p.setAttribute("opacity", 0); return; }
       o *= Math.min(1, u / .1, (1 - u) / .1);   // ease in and out at the two ends, so packets never pop
-      p.setAttribute("transform", `translate(${e.a[0] + (e.b[0] - e.a[0]) * u},${e.a[1] + (e.b[1] - e.a[1]) * u})`); p.setAttribute("opacity", o);
+      let x, y, ang = e.ang;
+      if (e.c) { [x, y] = qpt(e.a, e.c, e.b, u);   // on a curve the packet turns with the tangent
+        ang = Math.atan2(2 * (1 - u) * (e.c[1] - e.a[1]) + 2 * u * (e.b[1] - e.c[1]), 2 * (1 - u) * (e.c[0] - e.a[0]) + 2 * u * (e.b[0] - e.c[0])) * 180 / Math.PI; }
+      else { x = e.a[0] + (e.b[0] - e.a[0]) * u; y = e.a[1] + (e.b[1] - e.a[1]) * u; }
+      p.setAttribute("transform", `translate(${x},${y}) rotate(${ang})`); p.setAttribute("opacity", o);
     });
   }
   if (F.pile) { const e = F.pile.e, on = (S.ft - e.born) / FLOW_REVEAL >= .9;
@@ -972,6 +1109,7 @@ function goto(k, animate = true){
   const st = S.steps[k];
   centerPathMap(st.hop ? st.hop.index : null);
   if (st.hop) { selectHop(st.hop.index, false); } else showFinal();
+  if (S.tab === "device" && !S.sel && hopNodeId() !== S.devShown) renderDevice();   // the Device tab follows the hop
 }
 // Path map sizing. Fit to the panel width when that keeps the labels readable (scale >= PM_MIN_SCALE), never taller than
 // the panel. Otherwise it has to scroll anyway: grow towards actual size to use the height (never below PM_MIN_SCALE) and
@@ -1109,15 +1247,22 @@ function selectNode(id){
 }
 // ---- inspector visibility. Opening it narrows the canvas: the camera shifts by half the lost width (the view keeps its
 // centre), and a clicked device is panned back into view if it ended up under the panel.
+// When the whole traced path was on screen, opening re-frames the path instead, so the narrower canvas never crops it.
 const inspOpen = () => !document.body.classList.contains("noinsp");
 function setInspector(open){
   if (open === inspOpen()) return false;
-  const before = $("#canvas").clientWidth;
+  const before = $("#canvas").clientWidth, whole = open && S.view === "topo" && pathInView();
   document.body.classList.toggle("noinsp", !open);
   const ins = $("#insp"); ins.classList.remove("enter"); if (open) { void ins.offsetWidth; ins.classList.add("enter"); }
-  S.tx += ($("#canvas").clientWidth - before) / 2; apply(true);
-  clampPanels(); refitPm();
+  clampPanels();
+  if (whole) focusPath(true); else { S.tx += ($("#canvas").clientWidth - before) / 2; apply(true); }
+  refitPm();
   return true;
+}
+function pathInView(){
+  const c = $("#canvas"), ids = S.entry ? pathNodes().filter(id => S.nodes[id]) : [];
+  return ids.length > 0 && ids.every(id => { const n = S.nodes[id], x = S.tx + n.x * S.scale, y = S.ty + n.y * S.scale;
+    return x >= 0 && y >= 0 && x <= c.clientWidth && y <= c.clientHeight; });
 }
 function showInspector(){ return setInspector(true); }
 function keepNodeInView(id){
@@ -1159,9 +1304,17 @@ async function copyText(text){
   try { await navigator.clipboard.writeText(text); toast("Copied the console output."); }
   catch (e) { const r = document.createRange(); r.selectNodeContents($("#term")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); toast("Clipboard unavailable here. The output is selected: press Ctrl/⌘+C."); }
 }
+function ageText(sec){ const s = Math.max(0, Number(sec) || 0); return s < 3600 ? `${Math.max(1, Math.floor(s / 60))}m` : s < 172800 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`; }
+// learned and inferred links touching this node, for the inspector (text only; every value is escaped)
+function deviceLinks(n){
+  const ls = S.topo.links.filter(l => (l.kind === "learned" || l.kind === "inferred") && (l.a === n.id || l.b === n.id)); if (!ls.length) return "";
+  return `<b>Learned links</b><ul class="det">` + ls.map(l => { const o = S.nodes[l.a === n.id ? l.b : l.a];
+    return `<li>${esc(l.kind)}${l.state === "stale" ? " (stale)" : ""}: ${esc(o ? o.label : "?")}, confirmed ${esc(ageText(l.age_seconds))} ago${(l.sources || []).length ? " by " + esc(l.sources.join(", ")) : ""}</li>`; }).join("") + `</ul>`;
+}
 function deviceFacts(n, dev){
   const f = [["kind", n.kind], ["group", (S.topo.groups.find(g => g.id === n.group) || {}).label], ["prefixes", (n.cidrs || []).join(", ")],
     ["AWS ids", (n.detail || []).length ? "" : (n.ids || []).join(", ")], ["VPC", (n.detail || []).length ? "" : (n.vpcs || []).join(", ")]];
+  if (n.learned) f.push(["learned", `${n.learned.state || "learned"}, last confirmed ${ageText(n.learned.age_seconds)} ago`], ["sources", (n.learned.sources || []).join(", ")]);
   if (dev) f.push(["platform", dev.platform], ["reached", dev.via === "panorama" ? `via Panorama · inventory serial ${dev.serial} (HA follows the active member)` : (dev.host || "")], ["site", dev.site || ""]);
   return f.filter(x => x[1]).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("");
 }
@@ -1198,7 +1351,7 @@ function bindConsole(devName, dev, n, prompt){
     c.lines.push(`<span class="cmd">${esc(prompt)} ${esc(cmd)}</span>\n`);
     try { c.lines.push(...consoleLines(await api("/api/console", {device: devName, command: cmd}))); }
     catch (err) { c.lines.push(`<span class="bad">${esc(consoleError(err, dev))}</span>\n`); }
-    if (S.sel === n.id && S.tab === "device") { renderDevice(); $("#cmd").focus(); }
+    if (S.devShown === n.id && S.tab === "device") { renderDevice(); $("#cmd").focus(); }
   };
   input.addEventListener("keydown", e => { e.stopPropagation();
     if (e.key === "Enter") send(input.value.trim());
@@ -1208,17 +1361,22 @@ function bindConsole(devName, dev, n, prompt){
   $("#copy").onclick = () => copyText(term.textContent);
   $("#clearterm").onclick = () => { c.lines = []; renderDevice(); };
 }
+// the node at the current step, which the Device tab shows until a device is clicked
+function hopNodeId(){ const st = S.entry && S.steps[S.k]; if (!st) return null; return (st.hop ? S.hn[String(st.hop.index)] : nodeAtStep(S.k)) || null; }
 function renderDevice(){
-  const p = $("#ipane"), n = S.nodes[S.sel], keep = p.querySelector(".devscroll"), keepTop = keep ? keep.scrollTop : 0;
-  p.classList.remove("devtab", "pmtab");
-  if (!n) { p.innerHTML = `<p class="empty">Click a device on the topology (or Tab to it and press Enter) to see its details${S.boot.mode === "demo" ? " and open a read-only console" : ""}.</p>`; return; }
-  const devName = (n.devices || []).find(d => S.boot.devices[d]), dev = devName ? S.boot.devices[devName] : null;
+  const p = $("#ipane"), follow = !S.sel, n = S.nodes[S.sel || hopNodeId()], keep = p.querySelector(".devscroll"), keepTop = keep ? keep.scrollTop : 0;
+  p.classList.remove("devtab", "pmtab"); S.devShown = n ? n.id : null;
+  const h = follow && S.entry && S.steps[S.k] ? S.steps[S.k].hop : null;
+  if (!n) { p.innerHTML = `<p class="empty">${h ? `Hop #${esc(h.index)} (${esc(h.node)}, ${esc(h.component)}) is not a device on the map. ` : ""}`
+    + `Click a device on the topology (or Tab to it and press Enter) to see its details${S.boot.mode === "demo" && can("console") ? " and open a read-only console" : ""}.</p>`; return; }
+  const devName = (n.devices || []).find(d => S.boot.devices[d]), dev = devName && can("console") ? S.boot.devices[devName] : null;
   const prompt = dev ? (dev.platform === "cisco_iosxe" ? `${devName}#` : `admin@${devName}>`) : "";
-  let html = `<div class="devhead"><svg viewBox="-30 -30 60 60" aria-hidden="true">${S.boot.icons[n.kind] || S.boot.icons.generic}</svg><div><h3>${esc(n.label)}</h3><div class="lab">${esc(n.sub || "")}</div></div></div>
-    <dl class="kv">${deviceFacts(n, dev)}</dl>${(n.detail || []).length ? detailHtml(n) : deviceAddrs(n)}${deviceHops(n)}`;
+  let html = `<div class="devhead"><svg viewBox="-30 -30 60 60" aria-hidden="true">${S.boot.icons[n.kind] || S.boot.icons.generic}</svg><div><h3>${esc(n.label)}</h3><div class="lab">${esc(n.sub || "")}</div></div></div>`
+    + (follow ? `<p class="lab" style="margin:-4px 0 10px">Device at the current step. Click another device on the topology to inspect it instead.</p>` : "")
+    + `<dl class="kv">${deviceFacts(n, dev)}</dl>${(n.detail || []).length ? detailHtml(n) : deviceAddrs(n)}${deviceLinks(n)}${deviceHops(n)}`;
   if (dev) { const [top, bottom] = consoleHtml(devName, dev, prompt, S.console[devName] || (S.console[devName] = {lines: [], hist: [], hi: 0}));
     html = `<div class="devscroll">${html}${top}</div>${bottom}`; p.classList.add("devtab"); }
-  else if (n.kind !== "external") html += `<div class="note">${n.vpcs || n.ids ? "AWS components have no console: Norn reads them with Describe/Search API calls during a trace. Each hop's evidence shows the exact calls." : "This node represents addresses, not a managed device."}</div>`;
+  else if (n.kind !== "external" && !devName) html += `<div class="note">${n.vpcs || n.ids ? "AWS components have no console: Norn reads them with Describe/Search API calls during a trace. Each hop's evidence shows the exact calls." : "This node represents addresses, not a managed device."}</div>`;
   p.innerHTML = html;
   p.querySelectorAll("a[data-step]").forEach(a => a.onclick = e => { e.preventDefault(); const i = S.steps.findIndex(s => s.hop && s.hop.index == a.dataset.step); stop(); goto(i); setTab("hop"); });
   if (dev) { bindConsole(devName, dev, n, prompt); const d = p.querySelector(".devscroll"); if (d) d.scrollTop = keepTop; }
@@ -1230,9 +1388,13 @@ function renderLeft(){
   const b = S.boot;
   $("#mode").className = "mode " + b.mode; $("#mode").textContent = b.mode === "demo" ? "Simulated lab" : "Live, read-only";
   $("#ver").textContent = "v" + b.version; $("#labtitle").textContent = b.mode === "demo" ? "About this lab" : "About this inventory";
+  // live mode: the title is the inventory's path; its file name leads and the whole path wraps under it
+  const file = String(b.title || "").split(/[\\/]/).pop();
   $("#labinfo").innerHTML = b.mode === "demo"
     ? `<b>${esc(b.title)}</b><br>Simulated IOS-XE, PAN-OS + Panorama, Prisma Access and 3 AWS accounts. The real Norn drivers, engine and read-only guards run unchanged; only the transports are simulated.`
-    : `<b>${esc(b.title)}</b><br>Traces query your real devices and AWS accounts with read-only requests. Topology is generated from the inventory.`;
+    : `<b>${esc(file)}</b>` + (file !== b.title ? `<div class="path">${esc(b.title)}</div>` : "<br>")
+      + `Traces query your real devices and AWS accounts with read-only requests. ${S.topo && S.topo.aws_map ? "The AWS part of the map was read from your accounts when the server started." : "Topology is generated from the inventory."}`;
+  if (!(b.presets || []).length) $("#events").innerHTML = `<div class="empty">Enter a source and destination above, then press Trace. Each hop is listed here in path order, and the packet moves across the topology as you step.</div>`;
   const ps = b.presets || [];
   $("#presetsec").style.display = ps.length ? "" : "none";
   $("#presets").innerHTML = ps.map(p => `<button type="button" class="preset ${esc(p.expect)}" data-id="${esc(p.id)}" aria-pressed="false" title="${esc(p.story)}"><span class="g" aria-hidden="true">${esc(OGLYPH[p.expect] || "?")}</span><div class="t">${esc(p.title)}</div>`
@@ -1270,7 +1432,7 @@ $("#presets").addEventListener("keydown", e => {
 });
 async function refreshHistory(){
   const h = await api("/api/traces").catch(() => []);
-  $("#history").innerHTML = h.length ? h.map(x => `<button type="button" class="hist" data-id="${esc(x.id)}" title="${esc(x.outcome)}"><span class="og ${esc(x.outcome)}" aria-hidden="true">${esc(OGLYPH[x.outcome] || "?")}</span><span class="sr">${esc(x.outcome)}</span><span class="lab">${esc(x.created)}</span> <span class="tt">${esc(x.title)}</span></button>`).join("")
+  $("#history").innerHTML = h.length ? h.map(x => `<button type="button" class="hist" data-id="${esc(x.id)}" title="${esc(x.outcome)}"><span class="og ${esc(x.outcome)}" aria-hidden="true">${esc(OGLYPH[x.outcome] || "?")}</span><span class="sr">${esc(x.outcome)}</span><span class="lab">${esc(x.created)}</span> <span class="tt">${esc(x.title)}</span>${CEN() ? (x.owner_name ? ` <span class="lab">${esc(x.owner_name)}</span>` : "") + (x.shared ? ` <span class="sharedmk">shared</span>` : "") : ""}</button>`).join("")
     : `<div class="empty" style="padding:0">No traces yet.</div>`;
   $$("#history .hist").forEach(el => el.onclick = async () => { try { loadEntry(await api("/api/traces/" + encodeURIComponent(el.dataset.id)), {autoplay: false, step: "last", fillForm: true}); } catch (e) { toast(e.message); } });
 }
@@ -1372,6 +1534,8 @@ function ip4(s){ const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s
   const o = m.slice(1).map(Number); return o.some(x => x > 255) ? null : ((o[0] << 24) >>> 0) + (o[1] << 16) + (o[2] << 8) + o[3]; }
 function inCidr(ip, cidr){ const [net, bits] = String(cidr).split("/"), n = ip4(net), b = +bits; if (n === null || !(b >= 0 && b <= 32)) return false;
   const mask = b === 0 ? 0 : (0xffffffff << (32 - b)) >>> 0; return ((ip & mask) >>> 0) === ((n & mask) >>> 0); }
+// Score each node against the query: a node's own address 100, an exact name 90, a name prefix 70, a substring 40, a prefix
+// that contains the address 10 plus its length (longest wins). Top 8 by score.
 function findNodes(q){
   q = q.trim(); if (!q || !S.topo) return [];
   const ip = ip4(q), low = q.toLowerCase(), out = [];
@@ -1391,27 +1555,55 @@ function findNodes(q){
     }
     if (score) out.push({n, score, why});
   }
+  // boxes with a `find` list (VPCs, subnets, regions) join the same list: text like a node, an address by their CIDRs
+  const KIND = {vpc: "VPC", subnet: "subnet", region: "region"};
+  for (const g of S.topo.groups || []) {
+    if (!g.find) continue;
+    let score = 0, why = "";
+    const kind = KIND[g.kind] || g.kind;
+    if (ip !== null) {
+      const c = (g.cidrs || []).filter(x => inCidr(ip, x)).sort((x, y) => +y.split("/")[1] - +x.split("/")[1])[0];
+      if (c) { score = 10 + +c.split("/")[1]; why = `${kind} · ${c}`; }
+    } else {
+      for (const text of [g.label, g.id, ...g.find]) { if (!text) continue; const t = String(text).toLowerCase();
+        const sc = t === low ? 90 : t.startsWith(low) ? 70 : t.includes(low) ? 40 : 0;
+        if (sc > score) { score = sc; why = `${kind} · ${text === g.label || text === g.id ? (g.find[0] || text) : text}`; } }
+    }
+    if (score) out.push({g, score, why});
+  }
+  const lbl = h => (h.n || h.g).label;
+  // on equal scores a region comes before its VPCs, a VPC before its subnets, a box before a device in it
+  const RANK = {region: 0, vpc: 1, subnet: 2}, rank = h => h.g ? RANK[h.g.kind] ?? 3 : 4;
   // the default route (0.0.0.0/0) contains every address: list it only when nothing more specific matched
-  const specific = out.filter(h => h.why !== "in 0.0.0.0/0");
-  return (specific.length ? specific : out).sort((a, b) => b.score - a.score || a.n.label.localeCompare(b.n.label)).slice(0, 8);
+  const specific = out.filter(h => h.why !== "in 0.0.0.0/0" && !h.why.endsWith(" · 0.0.0.0/0"));
+  return (specific.length ? specific : out).sort((a, b) => b.score - a.score || rank(a) - rank(b) || lbl(a).localeCompare(lbl(b))).slice(0, 8);
 }
 function renderFind(){
   const box = $("#findres"), q = $("#find").value, hits = findNodes(q);
   S.findHits = hits; S.findSel = 0;
   if (!q.trim()) { box.hidden = true; $("#find").setAttribute("aria-expanded", "false"); return; }
-  box.innerHTML = hits.length ? hits.map((h, i) => `<li role="option" id="fr-${i}" data-n="${esc(h.n.id)}" aria-selected="${i === 0}">${esc(h.n.label)}<span class="why">${esc(h.why)}</span></li>`).join("")
-    : `<li class="none" role="option" aria-disabled="true">No device matches</li>`;
+  box.innerHTML = hits.length ? hits.map((h, i) => `<li role="option" id="fr-${i}" ${h.g ? `data-g="${esc(h.g.id)}"` : `data-n="${esc(h.n.id)}"`} aria-selected="${i === 0}">${esc(h.g ? h.g.full || h.g.label : h.n.label)}<span class="why">${esc(h.why)}</span></li>`).join("")
+    : `<li class="none" role="option" aria-disabled="true">Nothing matches</li>`;
   box.hidden = false; $("#find").setAttribute("aria-expanded", "true");
   $("#find").setAttribute("aria-activedescendant", hits.length ? "fr-0" : "");
 }
 function moveFind(d){
-  const items = $$("#findres li[data-n]"); if (!items.length) return;
+  const items = $$("#findres li[data-n], #findres li[data-g]"); if (!items.length) return;
   S.findSel = (S.findSel + d + items.length) % items.length;
   items.forEach((li, i) => li.setAttribute("aria-selected", String(i === S.findSel)));
   $("#find").setAttribute("aria-activedescendant", `fr-${S.findSel}`);
 }
 // Centre the device, zoom in far enough to show its interfaces, highlight it and give it keyboard focus (Enter then opens
 // it in the inspector, like a click). Finding does not open the inspector by itself.
+function goToGroup(id){
+  const g = (S.topo.groups || []).find(x => x.id === id); if (!g) return;
+  $("#findres").hidden = true; $("#find").setAttribute("aria-expanded", "false"); hideHint();
+  if (S.view !== "topo") setView("topo");
+  fitBox(g.x - 24, g.y - 24, g.x + g.w + 24, g.y + g.h + 24, 1.4);
+  $$("#topo .group.found").forEach(x => x.classList.remove("found"));
+  const rect = $(`#topo rect[data-g="${CSS.escape(id)}"]`), el = rect && rect.parentNode;   // the .group <g> around the box
+  if (el) { void el.getBoundingClientRect(); el.classList.add("found"); setTimeout(() => el.classList.remove("found"), 1500); }
+}
 function goToNode(id){
   const n = S.nodes[id], c = $("#canvas"); if (!n) return;
   $("#findres").hidden = true; $("#find").setAttribute("aria-expanded", "false"); hideHint();
@@ -1426,10 +1618,10 @@ $("#find").addEventListener("keydown", e => {
   e.stopPropagation();
   if (e.key === "ArrowDown") { e.preventDefault(); moveFind(1); }
   else if (e.key === "ArrowUp") { e.preventDefault(); moveFind(-1); }
-  else if (e.key === "Enter") { e.preventDefault(); const h = (S.findHits || [])[S.findSel || 0]; if (h) goToNode(h.n.id); }
+  else if (e.key === "Enter") { e.preventDefault(); const h = (S.findHits || [])[S.findSel || 0]; if (h) { if (h.g) goToGroup(h.g.id); else goToNode(h.n.id); } }
   else if (e.key === "Escape") { e.preventDefault(); if ($("#find").value) { $("#find").value = ""; renderFind(); } else $("#find").blur(); }
 });
-$("#findres").addEventListener("mousedown", e => { const li = e.target.closest("li[data-n]"); if (li) { e.preventDefault(); goToNode(li.dataset.n); } });
+$("#findres").addEventListener("mousedown", e => { const li = e.target.closest("li[data-n], li[data-g]"); if (li) { e.preventDefault(); if (li.dataset.g) goToGroup(li.dataset.g); else goToNode(li.dataset.n); } });
 $("#find").addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== $("#find")) { $("#findres").hidden = true; $("#find").setAttribute("aria-expanded", "false"); } }, 120));
 // Scroll only the hop list, never the page (scrollIntoView also scrolls the window on the stacked layout and hid the form),
 // and keep the row clear of the sticky header.
@@ -1441,11 +1633,58 @@ function revealRow(row, mode){
   else if (top - pad < box.scrollTop) box.scrollTop = top - pad;
   else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
 }
+/* ===== P. Norn Central (N4): only with S.boot.central; nothing here runs or shows without it ===== */
+const safeHref = h => /^\/(?!\/)/.test(String(h)) ? h : "#";   // same-origin paths only
+function centralHtml(c, dev){
+  const u = c.user || {}, du = c.demo ? (c.dev_users || []) : [], as = c.demo ? "#as=" + encodeURIComponent(dev || u.name || "") : "";
+  return `<nav aria-label="Norn Central">` + (c.nav || []).map(n => `<a href="${esc(safeHref(n.href) + as)}">${esc(n.label)}</a>`).join("") + `</nav><span class="cgap"></span>`
+    + (du.length ? `<label class="cdev">Demo user <select id="cdev">` + du.map(d => `<option value="${esc(d.name)}"${d.name === (dev || u.name) ? " selected" : ""}>${esc(d.name)} (${esc(d.role)})</option>`).join("") + `</select></label>` : "")
+    + `<span class="cuser"><b>${esc(u.name)}</b> <span class="lab">${esc(u.role)}</span></span>` + (c.sign_out ? `<a href="${esc(safeHref(c.sign_out))}">Sign out</a>` : "");
+}
+async function loadBoot(){ S.boot = await api("/api/bootstrap"); S.topo = S.boot.topology; }
+function applyCentral(){
+  const c = CEN(); $("#cen").hidden = !c; if (!c) return;
+  $("#cen").innerHTML = centralHtml(c, DEV.user);
+  const pk = $("#cdev");
+  if (pk) pk.onchange = async () => {   // demo only: the picker exists only when central.demo
+    DEV.user = pk.value; const q = new URLSearchParams(location.hash.slice(1)); q.set("as", DEV.user); history.replaceState(null, "", location.pathname + "#" + q.toString());
+    try { await loadBoot(); renderLeft(); renderTopology(); renderPane(); applyCentral(); refreshHistory(); } catch (e) { toast(e.message); }
+  };
+  const run = can("trace.run");
+  $("#form").style.display = run ? "" : "none"; $("#presetsec").style.display = run && (S.boot.presets || []).length ? "" : "none";
+  shareUi();
+}
+function shareUi(){
+  const on = !!(CEN() && S.entry); $("#csec").hidden = !on; if (!on) return;
+  $("#c-share").checked = !!S.entry.shared; $("#c-evl").hidden = !can("map.evidence"); if ($("#c-evl").hidden) $("#c-ev").checked = false;
+}
+$("#c-share").onchange = async e => {
+  const cb = e.target, en = S.entry; if (!en) return;
+  try { const r = await api(`/api/traces/${encodeURIComponent(en.id)}/share`, {shared: cb.checked}); en.shared = r && typeof r.shared === "boolean" ? r.shared : cb.checked; cb.checked = en.shared; refreshHistory(); }
+  catch (x) { cb.checked = !cb.checked; toast(x.message); }
+};
+$("#c-map").onclick = async () => {   // fetch (not a link) so the identity headers go with it
+  const en = S.entry; if (!en) return;
+  try {
+    const r = await fetch(`/api/traces/${encodeURIComponent(en.id)}/map` + (can("map.evidence") && $("#c-ev").checked ? "?evidence=1" : ""), {credentials: "same-origin", headers: hdrs()});
+    if (!r.ok) { const d = await r.json().catch(() => ({})); throw new ApiError(explain(r.status, d.error), r.status); }
+    const url = URL.createObjectURL(await r.blob()), a = document.createElement("a");
+    a.href = url; a.download = `norn-path-map-${en.id}.html`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+  } catch (e) { toast(e.message); }
+};
 function fatal(msg){ document.body.innerHTML = `<div class="fatal" role="alert"><b>Norn could not start.</b><p>${esc(msg)}</p></div>`; }
 async function startup(){
-  try { S.boot = await api("/api/bootstrap"); } catch (e) { fatal(e.message); return; }
-  S.topo = S.boot.topology; renderLeft(); renderTopology(); renderPane(); refreshHistory(); syncProto();
+  try {
+    // #as=<name> picks the demo user. Central's dev mode needs it on the first call; every other server ignores
+    // the header, and the page stops sending it unless bootstrap says this is a demo.
+    DEV.user = HASH.get("as") || null;
+    await loadBoot();
+    if (!(S.boot.central && S.boot.central.demo)) DEV.user = null;
+  } catch (e) { fatal(e.message); return; }
+  renderLeft(); renderTopology(); renderPane(); applyCentral(); refreshHistory(); syncProto();
   if ((S.topo.notes || []).length) toast(`The AWS map could not read ${S.topo.notes.length} thing${S.topo.notes.length > 1 ? "s" : ""}; the account node says what.`);
+  // Deep links: #preset=<id>[&step=<n>][&node=<id>] runs that scenario again (demo); #trace=<id> reopens a trace from the
+  // server's history (loadEntry writes this hash after each trace). Neither carries a secret.
   const h = HASH;
   if (h.get("preset")) {
     const p = S.boot.presets.find(x => x.id === h.get("preset"));
