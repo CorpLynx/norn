@@ -703,7 +703,7 @@ class _Build:
                 if v.get("VpnConnectionId") and v.get("State") not in ("deleted", "deleting"):
                     vpns.setdefault(v["VpnConnectionId"], (r.acct, v))
         by_cgw: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for vid, (acct, v) in sorted(vpns.items()):
+        for _vid, (acct, v) in sorted(vpns.items()):
             self.vpn_count[acct] += 1
             if v.get("CustomerGatewayId"):
                 by_cgw[v["CustomerGatewayId"]].append(v)
